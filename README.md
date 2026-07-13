@@ -72,8 +72,8 @@
 克隆仓库并进入目录：
 
 ```sh
-git clone https://github.com/WJLS86/重复文件筛选.git
-cd 重复文件筛选
+git clone https://github.com/WJLS86/same-or-not.git
+cd same-or-not
 ```
 
 生成本机应用：
