@@ -2,55 +2,97 @@ import SameOrNotCore
 import SwiftUI
 
 extension ContentView {
+    private enum DetailPresentationState: Hashable {
+        case ready
+        case scanning
+        case results
+    }
+
+    private var detailPresentationState: DetailPresentationState {
+        if model.status == .scanning || model.status == .paused {
+            return .scanning
+        }
+        return model.hasCurrentModeResult ? .results : .ready
+    }
+
     @ViewBuilder
     var detail: some View {
-        if model.status == .scanning || model.status == .paused {
-            scanningView
-        } else if model.hasCurrentModeResult {
-            resultsView
-        } else {
-            readyView
+        ZStack {
+            switch detailPresentationState {
+            case .scanning:
+                scanningView
+                    .transition(detailTransition)
+            case .results:
+                resultsView
+                    .transition(detailTransition)
+            case .ready:
+                readyView
+                    .transition(detailTransition)
+            }
         }
+        .animation(AppMotion.expansion(reduceMotion: reduceMotion), value: detailPresentationState)
+    }
+
+    private var detailTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        return .opacity.combined(with: .scale(scale: 0.985))
     }
 
     var readyView: some View {
-        VStack(spacing: 22) {
-            Image(systemName: readyIcon)
-                .font(.system(size: 62, weight: .light))
-                .foregroundStyle(.tint)
+        VStack {
+            VStack(spacing: 22) {
+                ZStack {
+                    appRoundedRectangle()
+                        .fill(Color.accentColor.opacity(0.12))
+                    Image(systemName: readyIcon)
+                        .font(.system(size: 42, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.tint)
+                }
+                .frame(width: 92, height: 92)
 
-            VStack(spacing: 8) {
-                Text(readyTitle)
-                    .font(.largeTitle.bold())
-                Text(readyDescription)
+                VStack(spacing: 8) {
+                    Text(readyTitle)
+                        .font(.largeTitle.bold())
+                    Text(readyDescription)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(2)
+                }
+
+                if model.roots.isEmpty {
+                    Button(model.workMode == .folderComparison ? "选择要对比的位置" : "选择文件夹或移动硬盘") {
+                        model.chooseFolders()
+                    }
+                    .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 190, minHeight: 48))
+                } else {
+                    Button(model.workMode == .folderComparison ? "开始对比" : "开始扫描") {
+                        model.startScan()
+                    }
+                    .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 148, minHeight: 48))
+                    .disabled(!model.canStartCurrentMode)
+                }
+
+                Label(readyFootnote, systemImage: "lock.shield.fill")
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
-
-            if model.roots.isEmpty {
-                Button(model.workMode == .folderComparison ? "选择要对比的位置" : "选择文件夹或移动硬盘") {
-                    model.chooseFolders()
-                }
-                .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 178, minHeight: 46))
-            } else {
-                Button(model.workMode == .folderComparison ? "开始对比" : "开始扫描") {
-                    model.startScan()
-                }
-                .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 136, minHeight: 46))
-                .disabled(!model.canStartCurrentMode)
-            }
-
-            Label(readyFootnote, systemImage: "lock.shield")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            .padding(.horizontal, 42)
+            .padding(.vertical, 36)
+            .frame(maxWidth: 680)
+            .appSurface(.prominent, tint: .accentColor)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(40)
     }
 
     var readyIcon: String {
         switch model.workMode {
         case .duplicateScan:
-            return model.roots.isEmpty || model.currentModeSelectedRootCount == 0 ? "square.on.square.slash" : "square.stack.3d.up"
+            return model.roots.isEmpty || model.currentModeSelectedRootCount == 0 ? "square.stack.3d.up.fill" : "square.stack.3d.up"
         case .folderComparison:
             return model.currentModeSelectedRootCount < 2 ? "folder.badge.plus" : "folder.badge.questionmark"
         }
@@ -94,93 +136,105 @@ extension ContentView {
     }
 
     var scanningView: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 20)
+        VStack {
+            VStack(spacing: 0) {
 
-            ZStack {
-                Circle()
-                    .stroke(Color.accentColor.opacity(0.15), lineWidth: 12)
-                if let fraction = model.progress.fractionCompleted {
+                ZStack {
                     Circle()
-                        .trim(from: 0, to: fraction)
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 12, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-
-                VStack(spacing: 7) {
-                    Image(systemName: model.status == .paused ? "pause.fill" : "doc.on.doc")
-                        .font(.title2)
-                        .foregroundStyle(.tint)
-
+                        .stroke(Color.accentColor.opacity(0.14), lineWidth: 11)
                     if let fraction = model.progress.fractionCompleted {
-                        Text(formatProgress(fraction))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(.primary)
-                    } else {
-                        ProgressView()
-                            .controlSize(.small)
+                        Circle()
+                            .trim(from: 0, to: fraction)
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(reduceMotion ? .linear(duration: 0.08) : .linear(duration: 0.16), value: fraction)
+                    }
+
+                    VStack(spacing: 7) {
+                        Image(systemName: model.status == .paused ? "pause.fill" : "doc.on.doc")
+                            .font(.title2)
+                            .foregroundStyle(.tint)
+                            .contentTransition(.opacity)
+                            .animation(AppMotion.selection(reduceMotion: reduceMotion), value: model.status)
+
+                        if let fraction = model.progress.fractionCompleted {
+                            Text(formatProgress(fraction))
+                                .font(.headline.monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .contentTransition(reduceMotion ? .opacity : .numericText())
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
                 }
-            }
-            .frame(width: 118, height: 118)
-            .padding(.bottom, 26)
+                .frame(width: 118, height: 118)
+                .padding(.bottom, 26)
 
-            VStack(spacing: 7) {
-                Text(model.status == .paused ? "扫描已暂停" : model.progress.phase.rawValue)
-                    .font(.title.bold())
-                Text("已找到 \(model.progress.discoveredFiles) 个文件")
-                    .foregroundStyle(.secondary)
-                Text(model.scanStageDescription)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                if model.progress.totalCandidates > 0 {
-                    Text("候选文件 \(model.progress.processedCandidates) / \(model.progress.totalCandidates)")
-                        .font(.caption)
+                VStack(spacing: 7) {
+                    Text(model.status == .paused ? "扫描已暂停" : model.progress.phase.rawValue)
+                        .font(.title.bold())
+                        .contentTransition(.opacity)
+                        .animation(AppMotion.selection(reduceMotion: reduceMotion), value: model.status)
+                    Text("已找到 \(model.progress.discoveredFiles) 个文件")
                         .foregroundStyle(.secondary)
-                }
-                if !model.scanTimingDescription.isEmpty {
-                    Text(model.scanTimingDescription)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .frame(minHeight: 96, alignment: .top)
-            .padding(.bottom, 26)
-
-            Group {
-                if model.progress.currentPath.isEmpty {
-                    Text("正在准备扫描…")
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text(model.progress.currentPath)
+                    Text(model.scanStageDescription)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    if model.progress.totalCandidates > 0 {
+                        Text("候选文件 \(model.progress.processedCandidates) / \(model.progress.totalCandidates)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !model.scanTimingDescription.isEmpty {
+                        Text(model.scanTimingDescription)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
                 }
+                .frame(minHeight: 96, alignment: .top)
+                .padding(.bottom, 26)
+
+                Group {
+                    if model.progress.currentPath.isEmpty {
+                        Text("正在准备扫描…")
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        Text(model.progress.currentPath)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption.monospaced())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 680, minHeight: 56, maxHeight: 56)
+                .padding(.horizontal, 16)
+                .background(Color.primary.opacity(0.05), in: appControlRoundedRectangle())
+                .overlay { appControlRoundedRectangle().stroke(Color.primary.opacity(0.07)) }
+                .clipped()
+                .padding(.bottom, 34)
+
+                HStack(spacing: 12) {
+                    Button(model.status == .paused ? "继续" : "暂停") {
+                        model.pauseOrResume()
+                    }
+                    .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 82))
+
+                    Button("取消", role: .cancel) {
+                        model.cancelScan()
+                    }
+                    .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 82))
+                }
+                .frame(minHeight: AppCornerRadius.minimumRoundedControlHeight)
             }
-                    .font(.caption.monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 720, minHeight: 56, maxHeight: 56)
-                    .padding(.horizontal, 16)
-                    .background(.quaternary.opacity(0.5), in: appControlRoundedRectangle())
-                    .clipped()
-                    .padding(.bottom, 34)
+            .padding(.horizontal, 42)
+            .padding(.vertical, 36)
+            .frame(maxWidth: 780)
+            .appSurface(.prominent, tint: .accentColor)
 
-            HStack(spacing: 12) {
-                Button(model.status == .paused ? "继续" : "暂停") {
-                    model.pauseOrResume()
-                }
-                .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 82))
-
-                Button("取消", role: .cancel) {
-                    model.cancelScan()
-                }
-                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 82))
-            }
-            .frame(minHeight: AppCornerRadius.minimumRoundedControlHeight)
-
-            Spacer(minLength: 20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 40)
-        .padding(.vertical, 28)
+        .padding(.vertical, 32)
     }
 }

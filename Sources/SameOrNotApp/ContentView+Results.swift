@@ -315,7 +315,7 @@ extension ContentView {
     }
 
     var resultsFooter: some View {
-        HStack {
+        ResultFooterLayout {
             VStack(alignment: .leading, spacing: 2) {
                 Text("已选择 \(model.selectedCount) 个项目")
                     .font(.headline)
@@ -323,59 +323,47 @@ extension ContentView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .layoutPriority(1)
+        } actions: {
+            HStack(spacing: 10) {
+                AppRoundedSelectionMenu(
+                    title: "自动保留",
+                    selection: Binding(
+                        get: { model.keepRule },
+                        set: { model.updateKeepRule($0) }
+                    ),
+                    options: KeepRule.allCases.map { (label: $0.rawValue, value: $0) },
+                    minWidth: 188
+                )
 
-            Spacer()
-
-            AppRoundedSelectionMenu(
-                title: "自动保留",
-                selection: Binding(
-                    get: { model.keepRule },
-                    set: { model.updateKeepRule($0) }
-                ),
-                options: KeepRule.allCases.map { (label: $0.rawValue, value: $0) },
-                minWidth: 188
-            )
-
-            Button("导出清单") {
-                model.exportSelectedTrashList()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
-
-            Button("取消选择") {
-                model.clearSelection()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
-
-            Button("自动选择副本") {
-                model.selectDefaultCopies()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 128))
-            .disabled(!model.hasDuplicateScanSelectableResults || model.isMovingToTrash)
-
-            Button {
-                if model.validateSelectionForTrash() {
-                    showTrashConfirmation = true
+                Button("导出清单") {
+                    model.exportSelectedTrashList()
                 }
-            } label: {
-                if model.isMovingToTrash {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("移动中")
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
+
+                Button("取消选择") {
+                    model.clearSelection()
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
+
+                Button("自动选择副本") {
+                    model.selectDefaultCopies()
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 128))
+                .disabled(!model.hasDuplicateScanSelectableResults || model.isMovingToTrash)
+
+                Button {
+                    if model.validateSelectionForTrash() {
+                        showTrashConfirmation = true
                     }
-                } else {
-                    Label("移入废纸篓", systemImage: "trash")
+                } label: {
+                    trashActionLabel
                 }
+                .buttonStyle(LargeActionButtonStyle(tone: .destructive, minWidth: 132))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
             }
-            .buttonStyle(LargeActionButtonStyle(tone: .destructive, minWidth: 132))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
         }
-        .buttonStyle(.plain)
-        .padding(16)
-        .background(.bar)
     }
 
     var duplicateFooterDescription: String {
@@ -393,7 +381,7 @@ extension ContentView {
     }
 
     var folderComparisonFooter: some View {
-        HStack {
+        ResultFooterLayout {
             VStack(alignment: .leading, spacing: 2) {
                 Text("已选择 \(model.selectedCount) 个项目")
                     .font(.headline)
@@ -401,58 +389,63 @@ extension ContentView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .layoutPriority(1)
+        } actions: {
+            HStack(spacing: 10) {
+                AppRoundedSelectionMenu(
+                    title: "自动保留",
+                    selection: Binding(
+                        get: { model.keepRule },
+                        set: { model.updateKeepRule($0) }
+                    ),
+                    options: KeepRule.allCases.map { (label: $0.rawValue, value: $0) },
+                    minWidth: 188
+                )
 
-            Spacer()
-
-            AppRoundedSelectionMenu(
-                title: "自动保留",
-                selection: Binding(
-                    get: { model.keepRule },
-                    set: { model.updateKeepRule($0) }
-                ),
-                options: KeepRule.allCases.map { (label: $0.rawValue, value: $0) },
-                minWidth: 188
-            )
-
-            Button("导出清单") {
-                model.exportSelectedTrashList()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
-
-            Button("取消选择") {
-                model.clearSelection()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
-
-            Button("自动选择副本") {
-                model.selectDefaultFolderComparisonCopies()
-            }
-            .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 128))
-            .disabled(!model.hasFolderComparisonSelectableResults || model.isMovingToTrash)
-
-            Button {
-                if model.validateSelectionForTrash() {
-                    showTrashConfirmation = true
+                Button("导出清单") {
+                    model.exportSelectedTrashList()
                 }
-            } label: {
-                if model.isMovingToTrash {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("移动中")
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
+
+                Button("取消选择") {
+                    model.clearSelection()
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 104))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
+
+                Button("自动选择副本") {
+                    model.selectDefaultFolderComparisonCopies()
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 128))
+                .disabled(!model.hasFolderComparisonSelectableResults || model.isMovingToTrash)
+
+                Button {
+                    if model.validateSelectionForTrash() {
+                        showTrashConfirmation = true
                     }
-                } else {
-                    Label("移入废纸篓", systemImage: "trash")
+                } label: {
+                    trashActionLabel
                 }
+                .buttonStyle(LargeActionButtonStyle(tone: .destructive, minWidth: 132))
+                .disabled(model.selectedCount == 0 || model.isMovingToTrash)
             }
-            .buttonStyle(LargeActionButtonStyle(tone: .destructive, minWidth: 132))
-            .disabled(model.selectedCount == 0 || model.isMovingToTrash)
         }
-        .buttonStyle(.plain)
-        .padding(16)
-        .background(.bar)
+    }
+
+    var trashActionLabel: some View {
+        ZStack {
+            if model.isMovingToTrash {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("移动中")
+                }
+                .transition(.opacity)
+            } else {
+                Label("移入废纸篓", systemImage: "trash")
+                    .transition(.opacity)
+            }
+        }
+        .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: model.isMovingToTrash)
     }
 }

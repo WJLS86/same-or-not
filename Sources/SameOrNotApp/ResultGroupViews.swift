@@ -16,15 +16,14 @@ struct DuplicateGroupView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    withAnimation(expansionAnimation) {
-                        isExpanded.toggle()
-                    }
+                    isExpanded.toggle()
                 } label: {
                     HStack {
                         Image(systemName: "chevron.right")
                             .foregroundStyle(.secondary)
                             .frame(width: 14)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(expansionAnimation, value: isExpanded)
                         Image(systemName: categoryIcon(group.files.first?.category ?? .other))
                             .foregroundStyle(.tint)
                             .frame(width: 26)
@@ -81,16 +80,11 @@ struct DuplicateGroupView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: appRoundedRectangle())
-        .overlay {
-            appRoundedRectangle()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        }
-        .clipShape(appRoundedRectangle())
+        .appSurface(.raised)
     }
 
     private var expansionAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.08) : .easeOut(duration: 0.22)
+        AppMotion.expansion(reduceMotion: reduceMotion)
     }
 }
 struct FolderComparisonGroupView: View {
@@ -107,15 +101,14 @@ struct FolderComparisonGroupView: View {
     var body: some View {
         VStack(spacing: 0) {
             Button {
-                withAnimation(expansionAnimation) {
-                    isExpanded.toggle()
-                }
+                isExpanded.toggle()
             } label: {
                 HStack {
                     Image(systemName: "chevron.right")
                         .foregroundStyle(.secondary)
                         .frame(width: 14)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(expansionAnimation, value: isExpanded)
                     Image(systemName: group.kind == .folder ? "folder.fill" : "doc.fill")
                         .foregroundStyle(group.kind == .folder ? Color.blue : Color.accentColor)
                         .frame(width: 26)
@@ -177,16 +170,11 @@ struct FolderComparisonGroupView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: appRoundedRectangle())
-        .overlay {
-            appRoundedRectangle()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        }
-        .clipShape(appRoundedRectangle())
+        .appSurface(.raised)
     }
 
     private var expansionAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.08) : .easeOut(duration: 0.22)
+        AppMotion.expansion(reduceMotion: reduceMotion)
     }
 }
 struct SimilarGroupView: View {
@@ -204,15 +192,14 @@ struct SimilarGroupView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    withAnimation(expansionAnimation) {
-                        isExpanded.toggle()
-                    }
+                    isExpanded.toggle()
                 } label: {
                     HStack {
                         Image(systemName: "chevron.right")
                             .foregroundStyle(.secondary)
                             .frame(width: 14)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(expansionAnimation, value: isExpanded)
                         Image(systemName: group.kind == .image ? "photo.on.rectangle.angled" : "film.stack")
                             .foregroundStyle(.purple)
                             .frame(width: 26)
@@ -310,16 +297,11 @@ struct SimilarGroupView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: appRoundedRectangle())
-        .overlay { appRoundedRectangle().stroke(Color.primary.opacity(0.08)) }
-        .clipShape(appRoundedRectangle())
+        .appSurface(.raised)
     }
 
     private var expansionAnimation: Animation {
-        if reduceMotion {
-            return .easeOut(duration: 0.08)
-        }
-        return .easeOut(duration: 0.22)
+        AppMotion.expansion(reduceMotion: reduceMotion)
     }
 }
 struct SimilarFolderGroupView: View {
@@ -337,15 +319,14 @@ struct SimilarFolderGroupView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    withAnimation(expansionAnimation) {
-                        isExpanded.toggle()
-                    }
+                    isExpanded.toggle()
                 } label: {
                     HStack {
                         Image(systemName: "chevron.right")
                             .foregroundStyle(.secondary)
                             .frame(width: 14)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(expansionAnimation, value: isExpanded)
                         Image(systemName: "folder.badge.questionmark")
                             .foregroundStyle(.blue)
                             .frame(width: 26)
@@ -457,13 +438,11 @@ struct SimilarFolderGroupView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: appRoundedRectangle())
-        .overlay { appRoundedRectangle().stroke(Color.primary.opacity(0.08)) }
-        .clipShape(appRoundedRectangle())
+        .appSurface(.raised)
     }
 
     private var expansionAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.08) : .easeOut(duration: 0.22)
+        AppMotion.expansion(reduceMotion: reduceMotion)
     }
 }
 struct ArchiveGroupView: View {
@@ -486,15 +465,14 @@ struct ArchiveGroupView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button {
-                    withAnimation(expansionAnimation) {
-                        isExpanded.toggle()
-                    }
+                    isExpanded.toggle()
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "chevron.right")
                             .foregroundStyle(.secondary)
                             .frame(width: 14)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(expansionAnimation, value: isExpanded)
                         Image(systemName: "archivebox.fill")
                             .foregroundStyle(.orange)
                             .frame(width: 26)
@@ -625,16 +603,11 @@ struct ArchiveGroupView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: appRoundedRectangle())
-        .overlay { appRoundedRectangle().stroke(Color.primary.opacity(0.08)) }
-        .clipShape(appRoundedRectangle())
+        .appSurface(.raised)
     }
 
     private var expansionAnimation: Animation {
-        if reduceMotion {
-            return .easeOut(duration: 0.08)
-        }
-        return .easeOut(duration: 0.22)
+        AppMotion.expansion(reduceMotion: reduceMotion)
     }
 
 }

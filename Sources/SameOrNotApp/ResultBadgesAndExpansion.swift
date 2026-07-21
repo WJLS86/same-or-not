@@ -98,8 +98,12 @@ struct AnimatedExpansionContent<Content: View>: View {
     let animation: Animation
     @ViewBuilder let content: () -> Content
     @State private var measuredHeight: CGFloat = 0
+    @State private var containerHeight: CGFloat = 0
     @State private var shouldRenderContent = false
+    @State private var contentVisible = false
+    @State private var animatesContainerHeight = false
     @State private var removalTask: Task<Void, Never>?
+    @State private var visibilityTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -114,29 +118,43 @@ struct AnimatedExpansionContent<Content: View>: View {
                             )
                         }
                     )
-                    .opacity(isExpanded ? 1 : 0)
+                    .opacity(contentVisible ? 1 : 0)
                     .scaleEffect(
                         x: 1,
-                        y: reduceMotion ? 1 : (isExpanded ? 1 : 0.985),
+                        y: reduceMotion ? 1 : (contentVisible ? 1 : 0.992),
                         anchor: .top
                     )
-                    .compositingGroup()
             }
         }
-        .frame(height: isExpanded ? measuredHeight : 0, alignment: .top)
-        .animation(animation, value: isExpanded)
-        .animation(animation, value: measuredHeight)
+        .frame(height: containerHeight, alignment: .top)
         .clipped()
         .onAppear {
-            shouldRenderContent = isExpanded
+            if isExpanded {
+                shouldRenderContent = true
+            }
         }
         .onChange(of: isExpanded) { _, newValue in
             removalTask?.cancel()
             removalTask = nil
+            visibilityTask?.cancel()
+            visibilityTask = nil
             if newValue {
                 shouldRenderContent = true
+                if measuredHeight > 0 {
+                    animateOpen(to: measuredHeight)
+                }
             } else {
-                let delay: TimeInterval = reduceMotion ? 0.10 : 0.24
+                withAnimation(AppMotion.selection(reduceMotion: reduceMotion)) {
+                    contentVisible = false
+                }
+                if animatesContainerHeight {
+                    withAnimation(animation) {
+                        containerHeight = 0
+                    }
+                } else {
+                    containerHeight = 0
+                }
+                let delay: TimeInterval = reduceMotion ? 0.12 : 0.26
                 removalTask = Task { @MainActor in
                     do {
                         try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -146,17 +164,59 @@ struct AnimatedExpansionContent<Content: View>: View {
                     guard !Task.isCancelled else { return }
                     shouldRenderContent = false
                     measuredHeight = 0
+                    containerHeight = 0
                 }
             }
         }
         .onPreferenceChange(ExpansionContentHeightKey.self) { height in
+            guard height > 0 else { return }
+            let wasUnmeasured = measuredHeight == 0
             measuredHeight = height
+            guard isExpanded else { return }
+            if wasUnmeasured || containerHeight == 0 {
+                animateOpen(to: height)
+            } else {
+                // “再显示”属于直接的数据操作，不让大列表再次参与高度动画。
+                containerHeight = height
+            }
         }
         .onDisappear {
             removalTask?.cancel()
             removalTask = nil
+            visibilityTask?.cancel()
+            visibilityTask = nil
         }
         .accessibilityHidden(!isExpanded)
+    }
+
+    private func animateOpen(to height: CGFloat) {
+        animatesContainerHeight = !reduceMotion && height <= ResultExpansionMetrics.maximumAnimatedHeight
+        if animatesContainerHeight {
+            withAnimation(animation) {
+                containerHeight = height
+            }
+        } else {
+            containerHeight = height
+        }
+        scheduleContentReveal()
+    }
+
+    private func scheduleContentReveal() {
+        visibilityTask?.cancel()
+        let delay: TimeInterval = animatesContainerHeight ? 0.035 : 0
+        visibilityTask = Task { @MainActor in
+            if delay > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, isExpanded else { return }
+            withAnimation(AppMotion.selection(reduceMotion: reduceMotion)) {
+                contentVisible = true
+            }
+        }
     }
 }
 struct ExpansionContentHeightKey: PreferenceKey {

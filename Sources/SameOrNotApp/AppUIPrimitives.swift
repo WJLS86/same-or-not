@@ -10,6 +10,28 @@ enum AppCornerRadius {
     static let minimumRoundedControlHeight: CGFloat = 46
 }
 
+enum AppSpacing {
+    static let compact: CGFloat = 6
+    static let standard: CGFloat = 10
+    static let section: CGFloat = 14
+    static let page: CGFloat = 18
+    static let spacious: CGFloat = 24
+}
+
+enum AppMotion {
+    static func feedback(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .linear(duration: 0.08) : .easeOut(duration: 0.12)
+    }
+
+    static func selection(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .linear(duration: 0.08) : .easeOut(duration: 0.18)
+    }
+
+    static func expansion(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .linear(duration: 0.10) : .smooth(duration: 0.24)
+    }
+}
+
 func appRoundedRectangle(_ radius: CGFloat = AppCornerRadius.surface) -> RoundedRectangle {
     RoundedRectangle(cornerRadius: radius, style: .continuous)
 }
@@ -18,9 +40,93 @@ func appControlRoundedRectangle() -> RoundedRectangle {
     appRoundedRectangle(AppCornerRadius.control)
 }
 
+enum AppSurfaceLevel {
+    case quiet
+    case raised
+    case prominent
+}
+
+private struct AppSurfaceModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    let level: AppSurfaceLevel
+    let tint: Color?
+    let isSelected: Bool
+
+    private var fillStyle: AnyShapeStyle {
+        if reduceTransparency {
+            return AnyShapeStyle(Color(nsColor: .controlBackgroundColor))
+        }
+        switch level {
+        case .quiet:
+            return AnyShapeStyle(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+        case .raised:
+            return AnyShapeStyle(.thinMaterial)
+        case .prominent:
+            return AnyShapeStyle(.regularMaterial)
+        }
+    }
+
+    private var borderColor: Color {
+        if let tint, isSelected {
+            return tint.opacity(0.62)
+        }
+        if let tint, case .prominent = level {
+            return tint.opacity(0.20)
+        }
+        return Color.primary.opacity(level == .quiet ? 0.07 : 0.10)
+    }
+
+    private var shadowColor: Color {
+        switch level {
+        case .quiet:
+            return .clear
+        case .raised:
+            return Color.black.opacity(0.05)
+        case .prominent:
+            return (tint ?? .black).opacity(isSelected ? 0.12 : 0.08)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background(fillStyle, in: appRoundedRectangle())
+            .overlay {
+                appRoundedRectangle()
+                    .stroke(borderColor, lineWidth: isSelected ? 1.5 : 1)
+            }
+            .clipShape(appRoundedRectangle())
+            .shadow(color: shadowColor, radius: level == .prominent ? 14 : 8, y: level == .prominent ? 6 : 3)
+    }
+}
+
+extension View {
+    func appSurface(
+        _ level: AppSurfaceLevel = .raised,
+        tint: Color? = nil,
+        isSelected: Bool = false
+    ) -> some View {
+        modifier(AppSurfaceModifier(level: level, tint: tint, isSelected: isSelected))
+    }
+}
+
+struct PressableCardButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.975 : 1)
+            .opacity(configuration.isPressed && isEnabled ? 0.92 : (isEnabled ? 1 : 0.56))
+            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}
+
 enum ResultExpansionMetrics {
     static let initialVisibleLimit = 12
     static let loadMoreStep = 24
+    /// 大内容不做逐帧高度布局，只保留轻量透明度与缩放反馈。
+    static let maximumAnimatedHeight: CGFloat = 720
 }
 
 struct LargeActionButtonStyle: ButtonStyle {
@@ -32,6 +138,7 @@ struct LargeActionButtonStyle: ButtonStyle {
     }
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tone: Tone
     var minWidth: CGFloat?
@@ -52,9 +159,9 @@ struct LargeActionButtonStyle: ButtonStyle {
             }
             .clipShape(appControlRoundedRectangle())
             .contentShape(appControlRoundedRectangle())
-            .scaleEffect(configuration.isPressed && isEnabled ? 0.985 : 1)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.975 : 1)
             .opacity(isEnabled ? 1 : 0.56)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(AppMotion.feedback(reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 
     private var foregroundColor: Color {
@@ -101,6 +208,7 @@ struct LargeActionButtonStyle: ButtonStyle {
 struct AppRoundedSearchField: View {
     let placeholder: String
     @Binding var text: String
+    @FocusState private var isFocused: Bool
 
     init(_ placeholder: String, text: Binding<String>) {
         self.placeholder = placeholder
@@ -114,15 +222,17 @@ struct AppRoundedSearchField: View {
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.callout.weight(.medium))
+                .focused($isFocused)
         }
         .padding(.horizontal, 14)
         .frame(minHeight: AppCornerRadius.minimumRoundedControlHeight)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.92), in: appControlRoundedRectangle())
         .overlay {
             appControlRoundedRectangle()
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                .stroke(isFocused ? Color.accentColor.opacity(0.62) : Color.primary.opacity(0.10), lineWidth: isFocused ? 1.5 : 1)
         }
         .clipShape(appControlRoundedRectangle())
+        .animation(.easeOut(duration: 0.14), value: isFocused)
     }
 }
 
@@ -150,20 +260,69 @@ struct AppRoundedSelectionMenu<Value: Hashable>: View {
                 }
             }
         } label: {
-            HStack(spacing: 8) {
-                Text(title)
-                    .foregroundStyle(.secondary)
-                Text(selectedLabel)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(selectedLabel)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .frame(width: 14)
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: max(120, minWidth - 28))
+            .frame(minHeight: AppCornerRadius.minimumRoundedControlHeight)
         }
         .menuStyle(.borderlessButton)
         .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: minWidth))
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+struct ResultFooterLayout<Summary: View, Actions: View>: View {
+    let summary: Summary
+    let actions: Actions
+
+    init(
+        @ViewBuilder summary: () -> Summary,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.summary = summary()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                summary
+                    .layoutPriority(1)
+                Spacer(minLength: 12)
+                actions
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                summary
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        actions
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+        .padding(16)
+        .background(.bar)
     }
 }
 
@@ -177,6 +336,7 @@ struct SettingsChoice<Value: Hashable>: Identifiable {
 }
 
 struct SettingsChoicePicker<Value: Hashable>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: Value
     let choices: [SettingsChoice<Value>]
     var tint: Color = .accentColor
@@ -211,7 +371,7 @@ struct SettingsChoicePicker<Value: Hashable>: View {
     private func choiceButton(_ choice: SettingsChoice<Value>) -> some View {
         let isSelected = selection == choice.value
         return Button {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(AppMotion.selection(reduceMotion: reduceMotion)) {
                 selection = choice.value
             }
         } label: {
@@ -229,15 +389,14 @@ struct SettingsChoicePicker<Value: Hashable>: View {
 
                     Spacer(minLength: 4)
 
-                    if isSelected {
-                        Text("已选")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(tint)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(tint.opacity(0.13), in: appControlRoundedRectangle())
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
+                    Text("已选")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.13), in: appControlRoundedRectangle())
+                        .opacity(isSelected ? 1 : 0)
+                        .accessibilityHidden(true)
 
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 15, weight: .semibold))
@@ -264,7 +423,7 @@ struct SettingsChoicePicker<Value: Hashable>: View {
             .contentShape(appControlRoundedRectangle())
             .shadow(color: isSelected ? tint.opacity(0.08) : .clear, radius: 6, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCardButtonStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(choice.title)
         .accessibilityValue(isSelected ? "已选择" : "未选择")

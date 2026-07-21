@@ -5,6 +5,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var model: AppViewModel
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var showTrashConfirmation = false
     @State var showSettings = false
     @State var showHistory = false
@@ -17,7 +18,18 @@ struct ContentView: View {
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background {
+                    ZStack {
+                        Color(nsColor: .windowBackgroundColor)
+                        RadialGradient(
+                            colors: [Color.accentColor.opacity(0.045), .clear],
+                            center: .topLeading,
+                            startRadius: 20,
+                            endRadius: 720
+                        )
+                    }
+                    .ignoresSafeArea()
+                }
         }
         .quickLookPreview($model.previewURL)
         .alert(item: $model.notice) { notice in

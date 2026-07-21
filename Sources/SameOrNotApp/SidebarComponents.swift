@@ -42,8 +42,10 @@ struct WorkModeCard: View {
         }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var selectionAnimation: Animation {
-        .easeOut(duration: 0.14)
+        AppMotion.selection(reduceMotion: reduceMotion)
     }
 
     var body: some View {
@@ -92,24 +94,17 @@ struct WorkModeCard: View {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isSelected ? accentColor : Color.secondary.opacity(0.45))
+                    .contentTransition(.opacity)
+                    .animation(selectionAnimation, value: isSelected)
             }
             .padding(10)
             .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
             .contentShape(appRoundedRectangle())
-            .background(
-                appRoundedRectangle()
-                    .fill(isSelected ? accentColor.opacity(0.10) : Color(nsColor: .controlBackgroundColor).opacity(0.82))
-                    .animation(selectionAnimation, value: isSelected)
-            )
-            .overlay {
-                appRoundedRectangle()
-                    .stroke(isSelected ? accentColor.opacity(0.70) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.5 : 1)
-                    .animation(selectionAnimation, value: isSelected)
-            }
-            .clipShape(appRoundedRectangle())
-            .shadow(color: isSelected ? accentColor.opacity(0.12) : .clear, radius: 8, y: 3)
+            .background(isSelected ? accentColor.opacity(0.09) : Color.clear, in: appRoundedRectangle())
+            .appSurface(.raised, tint: accentColor, isSelected: isSelected)
+            .animation(selectionAnimation, value: isSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCardButtonStyle())
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.56 : 1)
         .accessibilityElement(children: .ignore)
