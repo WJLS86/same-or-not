@@ -65,12 +65,6 @@ public enum PerformanceMode: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    var mediaAnalysisConcurrency: Int {
-        switch self {
-        case .energySaver, .balanced: return 1
-        case .maximum: return 2
-        }
-    }
 }
 
 public struct ScanOptions: Codable, Equatable, Sendable {
@@ -89,6 +83,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
     public var archiveMaximumEntryCount: Int
     public var ignoreArchiveJunkEntries: Bool
     public var ignoreArchiveWeakEvidenceEntries: Bool
+    public var storageMediumOverrides: [String: StorageMediumType]
 
     public init(
         enableSimilarImages: Bool = true,
@@ -105,7 +100,8 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         archiveMaximumTotalSize: Int64 = 20 * 1_024 * 1_024 * 1_024,
         archiveMaximumEntryCount: Int = 100_000,
         ignoreArchiveJunkEntries: Bool = true,
-        ignoreArchiveWeakEvidenceEntries: Bool = true
+        ignoreArchiveWeakEvidenceEntries: Bool = true,
+        storageMediumOverrides: [String: StorageMediumType] = [:]
     ) {
         self.enableSimilarImages = enableSimilarImages
         self.enableSimilarVideos = enableSimilarVideos
@@ -122,6 +118,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         self.archiveMaximumEntryCount = archiveMaximumEntryCount
         self.ignoreArchiveJunkEntries = ignoreArchiveJunkEntries
         self.ignoreArchiveWeakEvidenceEntries = ignoreArchiveWeakEvidenceEntries
+        self.storageMediumOverrides = storageMediumOverrides
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -140,6 +137,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         case archiveMaximumEntryCount
         case ignoreArchiveJunkEntries
         case ignoreArchiveWeakEvidenceEntries
+        case storageMediumOverrides
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,7 +157,8 @@ public struct ScanOptions: Codable, Equatable, Sendable {
             archiveMaximumTotalSize: try values.decodeIfPresent(Int64.self, forKey: .archiveMaximumTotalSize) ?? 20 * 1_024 * 1_024 * 1_024,
             archiveMaximumEntryCount: try values.decodeIfPresent(Int.self, forKey: .archiveMaximumEntryCount) ?? 100_000,
             ignoreArchiveJunkEntries: try values.decodeIfPresent(Bool.self, forKey: .ignoreArchiveJunkEntries) ?? true,
-            ignoreArchiveWeakEvidenceEntries: try values.decodeIfPresent(Bool.self, forKey: .ignoreArchiveWeakEvidenceEntries) ?? true
+            ignoreArchiveWeakEvidenceEntries: try values.decodeIfPresent(Bool.self, forKey: .ignoreArchiveWeakEvidenceEntries) ?? true,
+            storageMediumOverrides: try values.decodeIfPresent([String: StorageMediumType].self, forKey: .storageMediumOverrides) ?? [:]
         )
     }
 }
@@ -169,17 +168,110 @@ public enum SimilarMediaKind: String, Codable, Sendable {
     case video = "相似视频"
 }
 
+public struct ImageSimilarityPairEvidence: Hashable, Sendable {
+    public let referenceFileID: String
+    public let candidateFileID: String
+    public let score: Int
+    public let averageHashDistance: Int
+    public let differenceHashDistance: Int
+    public let perceptualHashDistance: Int
+    public let colorDistance: Double
+    public let hashEvidenceCount: Int
+    public let referenceAspectRatio: Double
+    public let candidateAspectRatio: Double
+
+    public init(
+        referenceFileID: String,
+        candidateFileID: String,
+        score: Int,
+        averageHashDistance: Int,
+        differenceHashDistance: Int,
+        perceptualHashDistance: Int,
+        colorDistance: Double,
+        hashEvidenceCount: Int,
+        referenceAspectRatio: Double,
+        candidateAspectRatio: Double
+    ) {
+        self.referenceFileID = referenceFileID
+        self.candidateFileID = candidateFileID
+        self.score = score
+        self.averageHashDistance = averageHashDistance
+        self.differenceHashDistance = differenceHashDistance
+        self.perceptualHashDistance = perceptualHashDistance
+        self.colorDistance = colorDistance
+        self.hashEvidenceCount = hashEvidenceCount
+        self.referenceAspectRatio = referenceAspectRatio
+        self.candidateAspectRatio = candidateAspectRatio
+    }
+}
+
+public struct VideoSimilarityPairEvidence: Hashable, Sendable {
+    public let referenceFileID: String
+    public let candidateFileID: String
+    public let score: Int
+    public let matchedFrameCount: Int
+    public let comparedFrameCount: Int
+    public let comparedSampleIndices: [Int]
+    public let matchedSampleIndices: [Int]
+    public let referenceDuration: Double
+    public let candidateDuration: Double
+    public let referenceAspectRatio: Double
+    public let candidateAspectRatio: Double
+
+    public init(
+        referenceFileID: String,
+        candidateFileID: String,
+        score: Int,
+        matchedFrameCount: Int,
+        comparedFrameCount: Int,
+        comparedSampleIndices: [Int],
+        matchedSampleIndices: [Int],
+        referenceDuration: Double,
+        candidateDuration: Double,
+        referenceAspectRatio: Double,
+        candidateAspectRatio: Double
+    ) {
+        self.referenceFileID = referenceFileID
+        self.candidateFileID = candidateFileID
+        self.score = score
+        self.matchedFrameCount = matchedFrameCount
+        self.comparedFrameCount = comparedFrameCount
+        self.comparedSampleIndices = comparedSampleIndices
+        self.matchedSampleIndices = matchedSampleIndices
+        self.referenceDuration = referenceDuration
+        self.candidateDuration = candidateDuration
+        self.referenceAspectRatio = referenceAspectRatio
+        self.candidateAspectRatio = candidateAspectRatio
+    }
+}
+
+public enum SimilarityGroupEvidence: Hashable, Sendable {
+    case image([ImageSimilarityPairEvidence])
+    case video([VideoSimilarityPairEvidence])
+}
+
 public struct SimilarFileGroup: Identifiable, Hashable, Sendable {
     public let id: String
+    public let matchIdentifier: String
     public let kind: SimilarMediaKind
     public let files: [ScannedFile]
     public let similarityScore: Int
+    public let evidence: SimilarityGroupEvidence?
 
-    public init(id: String, kind: SimilarMediaKind, files: [ScannedFile], similarityScore: Int) {
+    public init(
+        id: String,
+        matchIdentifier: String? = nil,
+        kind: SimilarMediaKind,
+        files: [ScannedFile],
+        similarityScore: Int,
+        evidence: SimilarityGroupEvidence? = nil
+    ) {
         self.id = id
+        self.matchIdentifier = matchIdentifier ?? id
         self.kind = kind
         self.files = files
         self.similarityScore = similarityScore
+        self.evidence = evidence
     }
 }
 
@@ -189,29 +281,39 @@ public struct SimilarFolderMember: Identifiable, Hashable, Sendable {
     public let name: String
     public let fileCount: Int
     public let totalSize: Int64
+    public let fileSystemIdentifier: String
 
-    public init(url: URL, fileCount: Int, totalSize: Int64) {
+    public init(
+        url: URL,
+        fileCount: Int,
+        totalSize: Int64,
+        fileSystemIdentifier: String? = nil
+    ) {
         self.id = url.standardizedFileURL.path
         self.url = url.standardizedFileURL
         self.name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
         self.fileCount = fileCount
         self.totalSize = totalSize
+        self.fileSystemIdentifier = fileSystemIdentifier ?? "path:\(url.standardizedFileURL.path)"
     }
 }
 
 public struct SimilarFolderGroup: Identifiable, Hashable, Sendable {
     public let id: String
+    public let matchIdentifier: String
     public let normalizedName: String
     public let members: [SimilarFolderMember]
     public let similarityScore: Int
 
     public init(
         id: String,
+        matchIdentifier: String? = nil,
         normalizedName: String,
         members: [SimilarFolderMember],
         similarityScore: Int
     ) {
         self.id = id
+        self.matchIdentifier = matchIdentifier ?? id
         self.normalizedName = normalizedName
         self.members = members
         self.similarityScore = similarityScore

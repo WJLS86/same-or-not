@@ -40,6 +40,9 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var selectedFolderComparisonPaths = Set<String>()
     @Published private(set) var selectedDuplicateRootPaths = Set<String>()
     @Published private(set) var selectedFolderComparisonRootPaths = Set<String>()
+    @Published private(set) var protectedRootPaths = Set<String>()
+    @Published private(set) var rootStorageProfiles: [String: StorageDeviceProfile] = [:]
+    @Published private(set) var ignoredSimilarityMatchIdentifiers = Set<String>()
     @Published var selectedCategory: FileCategory?
     @Published var searchText = ""
     @Published var previewURL: URL?
@@ -62,6 +65,7 @@ final class AppViewModel: ObservableObject {
     private let scanCache: ScanCache
     private let historyStore: ScanHistoryStore
     private let trashHistoryStore: TrashHistoryStore
+    private let similarityIgnoreStore: SimilarityIgnoreStore
     private var diagnostics = AppDiagnosticsRecorder()
     private var control = ScanControl()
     private var scanTask: Task<Void, Never>?
@@ -75,10 +79,15 @@ final class AppViewModel: ObservableObject {
         scanCache = ScanCache(fileURL: supportDirectory.appendingPathComponent("scan-cache-v2.json"))
         historyStore = ScanHistoryStore(fileURL: supportDirectory.appendingPathComponent("scan-history-v2.json"))
         trashHistoryStore = TrashHistoryStore(fileURL: supportDirectory.appendingPathComponent("trash-history-v1.json"))
+        similarityIgnoreStore = SimilarityIgnoreStore(
+            fileURL: supportDirectory.appendingPathComponent("ignored-similarity-matches-v1.json")
+        )
 
         options = settingsStore.loadOptions()
         keepRule = settingsStore.loadKeepRule()
         preferredFolder = settingsStore.loadPreferredFolder()
+        protectedRootPaths = settingsStore.loadProtectedRootPaths()
+        ignoredSimilarityMatchIdentifiers = similarityIgnoreStore.load()
 
         Task { [weak self] in
             await self?.reloadHistory()
@@ -142,7 +151,9 @@ final class AppViewModel: ObservableObject {
 
     var hasFolderComparisonSelectableResults: Bool {
         guard let folderComparisonResult else { return false }
-        return !(folderComparisonResult.fileGroups + folderComparisonResult.folderGroups).isEmpty
+        return (folderComparisonResult.fileGroups + folderComparisonResult.folderGroups)
+            .flatMap(\.members)
+            .contains { canSelectForTrash($0.url) }
     }
 
     private var duplicateTrashCandidates: [DuplicateTrashCandidate] {
@@ -174,6 +185,54 @@ final class AppViewModel: ObservableObject {
 
     func isRootEnabledForCurrentMode(_ root: URL) -> Bool {
         selectedRootPaths(for: workMode).contains(root.standardizedFileURL.path)
+    }
+
+    func isRootProtected(_ root: URL) -> Bool {
+        protectedRootPaths.contains(root.standardizedFileURL.path)
+    }
+
+    func canSelectForTrash(_ url: URL) -> Bool {
+        !isInsideProtectedRoot(url)
+    }
+
+    func storageDeviceProfile(for root: URL) -> StorageDeviceProfile {
+        let path = root.standardizedFileURL.path
+        return rootStorageProfiles[path] ?? StorageDeviceResolver.profile(for: root)
+    }
+
+    func storageMediumOverride(for root: URL) -> StorageMediumType? {
+        let profile = storageDeviceProfile(for: root)
+        return options.storageMediumOverrides[profile.identifier]
+    }
+
+    func effectiveStorageMedium(for root: URL) -> StorageMediumType {
+        storageMediumOverride(for: root) ?? storageDeviceProfile(for: root).mediumType
+    }
+
+    func updateStorageMediumOverride(_ medium: StorageMediumType?, for root: URL) {
+        guard status != .scanning && status != .paused, !isMovingToTrash else { return }
+        let profile = storageDeviceProfile(for: root)
+        guard profile.kind != .network else { return }
+        var updatedOptions = options
+        if let medium, medium != .unknown {
+            updatedOptions.storageMediumOverrides[profile.identifier] = medium
+        } else {
+            updatedOptions.storageMediumOverrides.removeValue(forKey: profile.identifier)
+        }
+        updateOptions(updatedOptions)
+    }
+
+    func toggleRootProtection(_ root: URL) {
+        guard status != .scanning && status != .paused, !isMovingToTrash else { return }
+        let path = root.standardizedFileURL.path
+        if protectedRootPaths.contains(path) {
+            protectedRootPaths.remove(path)
+        } else {
+            protectedRootPaths.insert(path)
+        }
+        settingsStore.saveProtectedRootPaths(protectedRootPaths)
+        if result != nil { selectDefaultCopies() }
+        if folderComparisonResult != nil { selectDefaultFolderComparisonCopies() }
     }
 
     func updateWorkMode(_ mode: WorkMode) {
@@ -239,6 +298,7 @@ final class AppViewModel: ObservableObject {
         var insertedNewRoot = false
         for url in urls.map(\.standardizedFileURL) where known.insert(url.path).inserted {
             roots.append(url)
+            rootStorageProfiles[url.path] = StorageDeviceResolver.profile(for: url)
             selectedDuplicateRootPaths.insert(url.path)
             selectedFolderComparisonRootPaths.insert(url.path)
             insertedNewRoot = true
@@ -254,6 +314,9 @@ final class AppViewModel: ObservableObject {
         roots.removeAll { $0.standardizedFileURL.path == path }
         selectedDuplicateRootPaths.remove(path)
         selectedFolderComparisonRootPaths.remove(path)
+        protectedRootPaths.remove(path)
+        rootStorageProfiles.removeValue(forKey: path)
+        settingsStore.saveProtectedRootPaths(protectedRootPaths)
         invalidateAllResults()
     }
 
@@ -262,6 +325,9 @@ final class AppViewModel: ObservableObject {
         roots.removeAll()
         selectedDuplicateRootPaths.removeAll()
         selectedFolderComparisonRootPaths.removeAll()
+        protectedRootPaths.removeAll()
+        rootStorageProfiles.removeAll()
+        settingsStore.saveProtectedRootPaths(protectedRootPaths)
         invalidateAllResults()
     }
 
@@ -361,14 +427,15 @@ final class AppViewModel: ObservableObject {
                     progressPipe.continuation.finish()
                     await progressConsumer.value
                     guard !Task.isCancelled, scanSessionID == sessionID else { return }
-                    result = scanResult
+                    let visibleResult = applyingIgnoredSimilarityMatches(to: scanResult)
+                    result = visibleResult
                     status = .finished
                     scanStartedAt = nil
                     resultSection = .exact
                     selectDefaultCopies()
                     scanSessionID = nil
                     scanTask = nil
-                    await recordHistory(scanResult, roots: selectedRoots)
+                    await recordHistory(visibleResult, roots: selectedRoots)
                 case .folderComparison:
                     let comparisonResult = try await scanCoordinator.compareFolders(
                         roots: selectedRoots,
@@ -441,6 +508,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleSelection(for file: ScannedFile, in group: DuplicateGroup) {
+        guard canSelectForTrash(file.url) else {
+            showProtectedLocationNotice()
+            return
+        }
         let groupIDs = Set(group.files.map(\.id))
         guard SelectionCoordinator.toggleItem(id: file.id, groupIDs: groupIDs, selection: &selectedForTrash) else {
             notice = Notice(title: "需要保留一个文件", message: "每组相同文件至少要保留一个，避免整组被移入废纸篓。")
@@ -453,9 +524,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func areDefaultCopiesSelected(in group: DuplicateGroup) -> Bool {
-        guard let kept = fileToKeep(in: group) else { return false }
-        let defaultCopyIDs = Set(group.files.filter { $0.id != kept.id }.map(\.id))
-        return SelectionCoordinator.areDefaultsSelected(defaultIDs: defaultCopyIDs, selection: selectedForTrash)
+        SelectionCoordinator.areDefaultsSelected(
+            defaultIDs: defaultCopyIDs(in: group.files),
+            selection: selectedForTrash
+        )
     }
 
     func toggleDefaultCopies(in group: DuplicateGroup) {
@@ -467,10 +539,12 @@ final class AppViewModel: ObservableObject {
     }
 
     func selectDefaultCopies(in group: DuplicateGroup) {
-        guard let kept = fileToKeep(in: group) else { return }
         let groupIDs = Set(group.files.map(\.id))
-        let copyIDs = Set(group.files.filter { $0.id != kept.id }.map(\.id))
-        SelectionCoordinator.replaceGroupSelection(groupIDs: groupIDs, defaultIDs: copyIDs, selection: &selectedForTrash)
+        SelectionCoordinator.replaceGroupSelection(
+            groupIDs: groupIDs,
+            defaultIDs: defaultCopyIDs(in: group.files),
+            selection: &selectedForTrash
+        )
     }
 
     func clearDuplicateSelection(in group: DuplicateGroup) {
@@ -478,6 +552,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleSelection(for file: ScannedFile, in group: SimilarFileGroup) {
+        guard canSelectForTrash(file.url) else {
+            showProtectedLocationNotice()
+            return
+        }
         let groupIDs = Set(group.files.map(\.id))
         guard SelectionCoordinator.toggleItem(id: file.id, groupIDs: groupIDs, selection: &selectedForTrash) else {
             notice = Notice(title: "需要保留一个文件", message: "每组相似媒体至少要保留一个，避免整组被移入废纸篓。")
@@ -516,6 +594,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleSelection(for member: SimilarFolderMember, in group: SimilarFolderGroup) {
+        guard canSelectForTrash(member.url) else {
+            showProtectedLocationNotice()
+            return
+        }
         let groupIDs = Set(group.members.map(\.id))
         guard SelectionCoordinator.toggleItem(id: member.id, groupIDs: groupIDs, selection: &selectedForTrash) else {
             notice = Notice(title: "需要保留一个文件夹", message: "每组相似文件夹至少要保留一个，避免整组被移入废纸篓。")
@@ -554,7 +636,8 @@ final class AppViewModel: ObservableObject {
     }
 
     func canSelectArchiveItem(_ item: ArchiveContentItem) -> Bool {
-        archiveTrashURL(for: item) != nil
+        guard let url = archiveTrashURL(for: item) else { return false }
+        return canSelectForTrash(url)
     }
 
     func toggleSelection(for item: ArchiveContentItem, in group: ArchiveDuplicateGroup) {
@@ -600,6 +683,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleFolderComparisonSelection(for member: FolderComparisonMember, in group: FolderComparisonGroup) {
+        guard canSelectForTrash(member.url) else {
+            showProtectedLocationNotice()
+            return
+        }
         let groupIDs = Set(group.members.map(\.id))
         guard SelectionCoordinator.toggleItem(id: member.id, groupIDs: groupIDs, selection: &selectedFolderComparisonPaths) else {
             notice = Notice(title: "需要保留一个项目", message: "每组重复内容至少要保留一个文件或文件夹，避免整组被移入废纸篓。")
@@ -615,7 +702,8 @@ final class AppViewModel: ObservableObject {
         }
         selectedFolderComparisonPaths = CleanupPlanFactory.safeFolderComparisonSelection(
             result: folderComparisonResult,
-            preferredSelectedIDs: selection
+            preferredSelectedIDs: selection,
+            protectedURLs: protectedRootURLs
         )
     }
 
@@ -636,7 +724,8 @@ final class AppViewModel: ObservableObject {
         }
         selectedForTrash = CleanupPlanFactory.safeDuplicateScanSelection(
             result: result,
-            preferredSelectedIDs: selection
+            preferredSelectedIDs: selection,
+            protectedURLs: protectedRootURLs
         )
     }
 
@@ -844,6 +933,30 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func markAsNotDuplicate(_ group: SimilarFileGroup) {
+        persistIgnoredSimilarityMatch(
+            group.matchIdentifier,
+            message: "这组\(group.kind.rawValue)已从结果中隐藏；以后内容特征不变时也不会再次显示。"
+        )
+    }
+
+    func markAsNotDuplicate(_ group: SimilarFolderGroup) {
+        persistIgnoredSimilarityMatch(
+            group.matchIdentifier,
+            message: "这组相似文件夹已从结果中隐藏；以后文件夹身份不变时也不会再次显示。"
+        )
+    }
+
+    func clearIgnoredSimilarityMatches() {
+        do {
+            try similarityIgnoreStore.clear()
+            ignoredSimilarityMatchIdentifiers.removeAll()
+            notice = Notice(title: "忽略记录已清除", message: "下次重新扫描时，之前隐藏的相似候选会重新显示。")
+        } catch {
+            notice = Notice(title: "无法清除忽略记录", message: error.localizedDescription)
+        }
+    }
+
     func clearCache() {
         Task { [weak self] in
             do {
@@ -910,6 +1023,57 @@ final class AppViewModel: ObservableObject {
         return roots.filter { selectedPaths.contains($0.standardizedFileURL.path) }
     }
 
+    private var protectedRootURLs: [URL] {
+        protectedRootPaths.map { URL(fileURLWithPath: $0).standardizedFileURL }
+    }
+
+    private func isInsideProtectedRoot(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        return protectedRootPaths.contains { protectedPath in
+            path == protectedPath || path.hasPrefix(protectedPath.hasSuffix("/") ? protectedPath : protectedPath + "/")
+        }
+    }
+
+    private func showProtectedLocationNotice() {
+        notice = Notice(
+            title: "这是受保护位置",
+            message: "受保护位置会正常参与扫描和对比，但其中的文件与文件夹不能选择移入废纸篓。"
+        )
+    }
+
+    private func persistIgnoredSimilarityMatch(_ identifier: String, message: String) {
+        ignoredSimilarityMatchIdentifiers.insert(identifier)
+        do {
+            try similarityIgnoreStore.save(ignoredSimilarityMatchIdentifiers)
+            if let result {
+                self.result = applyingIgnoredSimilarityMatches(to: result)
+                selectedForTrash.formIntersection(Set(duplicateTrashCandidates.map(\.id)))
+            }
+            notice = Notice(title: "已记住这次判断", message: message)
+        } catch {
+            ignoredSimilarityMatchIdentifiers.remove(identifier)
+            notice = Notice(title: "无法保存忽略记录", message: error.localizedDescription)
+        }
+    }
+
+    private func applyingIgnoredSimilarityMatches(to source: ScanResult) -> ScanResult {
+        ScanResult(
+            groups: source.groups,
+            similarGroups: source.similarGroups.filter {
+                !ignoredSimilarityMatchIdentifiers.contains($0.matchIdentifier)
+            },
+            similarFolderGroups: source.similarFolderGroups.filter {
+                !ignoredSimilarityMatchIdentifiers.contains($0.matchIdentifier)
+            },
+            archiveGroups: source.archiveGroups,
+            totalFiles: source.totalFiles,
+            candidateFiles: source.candidateFiles,
+            analyzedArchiveCount: source.analyzedArchiveCount,
+            cacheHits: source.cacheHits,
+            issues: source.issues
+        )
+    }
+
     private func invalidateAllResults() {
         if result != nil || folderComparisonResult != nil {
             result = nil
@@ -938,16 +1102,22 @@ final class AppViewModel: ObservableObject {
         }
 
         for file in result.groups.flatMap(\.files) {
-            insert(DuplicateTrashCandidate(id: file.id, url: file.url, size: file.size))
+            if canSelectForTrash(file.url) {
+                insert(DuplicateTrashCandidate(id: file.id, url: file.url, size: file.size))
+            }
         }
         for file in result.similarGroups.flatMap(\.files) {
-            insert(DuplicateTrashCandidate(id: file.id, url: file.url, size: file.size))
+            if canSelectForTrash(file.url) {
+                insert(DuplicateTrashCandidate(id: file.id, url: file.url, size: file.size))
+            }
         }
         for member in result.similarFolderGroups.flatMap(\.members) {
-            insert(DuplicateTrashCandidate(id: member.id, url: member.url, size: member.totalSize))
+            if canSelectForTrash(member.url) {
+                insert(DuplicateTrashCandidate(id: member.id, url: member.url, size: member.totalSize))
+            }
         }
         for item in result.archiveGroups.flatMap(\.files) {
-            if let url = archiveTrashURL(for: item) {
+            if let url = archiveTrashURL(for: item), canSelectForTrash(url) {
                 insert(DuplicateTrashCandidate(id: item.id, url: url, size: item.size))
             }
         }
@@ -965,36 +1135,38 @@ final class AppViewModel: ObservableObject {
             guard let result else { throw CleanupPlanningError.noTargets }
             return try CleanupPlanFactory.duplicateScanPlan(
                 result: result,
-                selectedIDs: selectedForTrash
+                selectedIDs: selectedForTrash,
+                protectedURLs: protectedRootURLs
             )
 
         case .folderComparison:
             guard let folderComparisonResult else { throw CleanupPlanningError.noTargets }
             return try CleanupPlanFactory.folderComparisonPlan(
                 result: folderComparisonResult,
-                selectedIDs: selectedFolderComparisonPaths
+                selectedIDs: selectedFolderComparisonPaths,
+                protectedURLs: protectedRootURLs
             )
         }
     }
 
     private func defaultCopyIDs(in files: [ScannedFile]) -> Set<String> {
         guard let kept = fileToKeep(in: files) else { return [] }
-        return Set(files.filter { $0.id != kept.id }.map(\.id))
+        return Set(files.filter { $0.id != kept.id && canSelectForTrash($0.url) }.map(\.id))
     }
 
     private func defaultCopyIDs(in members: [SimilarFolderMember]) -> Set<String> {
         guard let kept = folderToKeep(in: members) else { return [] }
-        return Set(members.filter { $0.id != kept.id }.map(\.id))
+        return Set(members.filter { $0.id != kept.id && canSelectForTrash($0.url) }.map(\.id))
     }
 
     private func defaultCopyIDs(in items: [ArchiveContentItem]) -> Set<String> {
         guard let kept = archiveItemToKeep(in: items) else { return [] }
-        return Set(items.filter { $0.id != kept.id && archiveTrashURL(for: $0) != nil }.map(\.id))
+        return Set(items.filter { $0.id != kept.id && canSelectArchiveItem($0) }.map(\.id))
     }
 
     private func defaultFolderComparisonIDs(in members: [FolderComparisonMember]) -> Set<String> {
         guard let kept = folderComparisonMemberToKeep(in: members) else { return [] }
-        return Set(members.filter { $0.id != kept.id }.map(\.id))
+        return Set(members.filter { $0.id != kept.id && canSelectForTrash($0.url) }.map(\.id))
     }
 
     private func fileToKeep(in group: DuplicateGroup) -> ScannedFile? {
@@ -1002,8 +1174,9 @@ final class AppViewModel: ObservableObject {
     }
 
     private func fileToKeep(in files: [ScannedFile]) -> ScannedFile? {
-        SelectionCoordinator.itemToKeep(
-            in: files,
+        let protected = files.filter { isInsideProtectedRoot($0.url) }
+        return SelectionCoordinator.itemToKeep(
+            in: protected.isEmpty ? files : protected,
             keepRule: keepRule,
             preferredFolder: preferredFolder,
             path: { $0.url.path },
@@ -1012,8 +1185,9 @@ final class AppViewModel: ObservableObject {
     }
 
     private func folderToKeep(in members: [SimilarFolderMember]) -> SimilarFolderMember? {
-        SelectionCoordinator.itemToKeep(
-            in: members,
+        let protected = members.filter { isInsideProtectedRoot($0.url) }
+        return SelectionCoordinator.itemToKeep(
+            in: protected.isEmpty ? members : protected,
             keepRule: keepRule == .preferredFolder ? .preferredFolder : .shortestPath,
             preferredFolder: preferredFolder,
             path: { $0.url.path },
@@ -1024,6 +1198,12 @@ final class AppViewModel: ObservableObject {
     private func archiveItemToKeep(in items: [ArchiveContentItem]) -> ArchiveContentItem? {
         if let nonDeletable = items.first(where: { archiveTrashURL(for: $0) == nil }) {
             return nonDeletable
+        }
+        let protected = items.filter { item in
+            archiveTrashURL(for: item).map(isInsideProtectedRoot) ?? false
+        }
+        if let kept = protected.min(by: { ($0.location.count, $0.location) < ($1.location.count, $1.location) }) {
+            return kept
         }
         if case .preferredFolder = keepRule,
            let preferredPath = preferredFolder?.standardizedFileURL.path {
@@ -1037,8 +1217,9 @@ final class AppViewModel: ObservableObject {
     }
 
     private func folderComparisonMemberToKeep(in members: [FolderComparisonMember]) -> FolderComparisonMember? {
-        SelectionCoordinator.itemToKeep(
-            in: members,
+        let protected = members.filter { isInsideProtectedRoot($0.url) }
+        return SelectionCoordinator.itemToKeep(
+            in: protected.isEmpty ? members : protected,
             keepRule: keepRule,
             preferredFolder: preferredFolder,
             path: { $0.url.path },
@@ -1077,13 +1258,21 @@ final class AppViewModel: ObservableObject {
         let updatedSimilarGroups = oldResult.similarGroups.compactMap { group -> SimilarFileGroup? in
             let remaining = group.files.filter { !isRemoved($0) }
             guard remaining.count > 1 else { return nil }
-            return SimilarFileGroup(id: group.id, kind: group.kind, files: remaining, similarityScore: group.similarityScore)
+            return SimilarFileGroup(
+                id: group.id,
+                matchIdentifier: group.matchIdentifier,
+                kind: group.kind,
+                files: remaining,
+                similarityScore: group.similarityScore,
+                evidence: group.evidence
+            )
         }
         let updatedSimilarFolderGroups = oldResult.similarFolderGroups.compactMap { group -> SimilarFolderGroup? in
             let remaining = group.members.filter { !isRemoved($0) }
             guard remaining.count > 1 else { return nil }
             return SimilarFolderGroup(
                 id: group.id,
+                matchIdentifier: group.matchIdentifier,
                 normalizedName: group.normalizedName,
                 members: remaining,
                 similarityScore: group.similarityScore

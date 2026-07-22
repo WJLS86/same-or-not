@@ -50,4 +50,12 @@ struct SettingsStore {
             defaults.removeObject(forKey: "preferredFolderV2")
         }
     }
+
+    func loadProtectedRootPaths() -> Set<String> {
+        Set(defaults.stringArray(forKey: "protectedRootPathsV1") ?? [])
+    }
+
+    func saveProtectedRootPaths(_ paths: Set<String>) {
+        defaults.set(paths.sorted(), forKey: "protectedRootPathsV1")
+    }
 }

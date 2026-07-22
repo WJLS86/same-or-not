@@ -41,6 +41,81 @@ public enum FileCategory: String, CaseIterable, Codable, Sendable {
     ]
 }
 
+public enum StorageDeviceKind: String, Codable, Hashable, Sendable {
+    case internalDrive
+    case externalOrRemovable
+    case network
+    case unknown
+}
+
+public enum StorageMediumType: String, CaseIterable, Codable, Hashable, Sendable {
+    case solidState
+    case rotational
+    case unknown
+
+    public var displayName: String {
+        switch self {
+        case .solidState: return "SSD 固态硬盘"
+        case .rotational: return "机械硬盘"
+        case .unknown: return "介质未识别"
+        }
+    }
+}
+
+public struct StorageDeviceProfile: Codable, Hashable, Sendable {
+    public let identifier: String
+    public let kind: StorageDeviceKind
+    public let displayName: String
+    public let mediumType: StorageMediumType
+
+    public init(
+        identifier: String,
+        kind: StorageDeviceKind,
+        displayName: String,
+        mediumType: StorageMediumType = .unknown
+    ) {
+        self.identifier = identifier
+        self.kind = kind
+        self.displayName = displayName
+        self.mediumType = mediumType
+    }
+
+    public static func unknown(for url: URL, fileSystemIdentifier: String) -> StorageDeviceProfile {
+        let volumeComponent: String
+        if url.path.hasPrefix("/Volumes/") {
+            volumeComponent = url.pathComponents.dropFirst(2).first ?? "外部位置"
+        } else {
+            volumeComponent = "/"
+        }
+        let device = fileSystemIdentifier.hasPrefix("path:")
+            ? "path:\(volumeComponent)"
+            : "device:\(fileSystemIdentifier.split(separator: ":").first.map(String.init) ?? fileSystemIdentifier)"
+        return StorageDeviceProfile(
+            identifier: device,
+            kind: .unknown,
+            displayName: volumeComponent,
+            mediumType: .unknown
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case identifier
+        case kind
+        case displayName
+        case mediumType
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            identifier: try values.decode(String.self, forKey: .identifier),
+            kind: try values.decode(StorageDeviceKind.self, forKey: .kind),
+            displayName: try values.decode(String.self, forKey: .displayName),
+            mediumType: try values.decodeIfPresent(StorageMediumType.self, forKey: .mediumType) ?? .unknown
+        )
+    }
+}
+
 public struct ScannedFile: Identifiable, Hashable, Sendable {
     public let url: URL
     public let size: Int64
@@ -48,6 +123,7 @@ public struct ScannedFile: Identifiable, Hashable, Sendable {
     public let modificationDate: Date?
     public let category: FileCategory
     public let fileSystemIdentifier: String
+    public let storageDevice: StorageDeviceProfile
 
     public var id: String { url.path }
     public var name: String { url.lastPathComponent }
@@ -58,7 +134,8 @@ public struct ScannedFile: Identifiable, Hashable, Sendable {
         allocatedSize: Int64?,
         modificationDate: Date?,
         category: FileCategory,
-        fileSystemIdentifier: String
+        fileSystemIdentifier: String,
+        storageDevice: StorageDeviceProfile? = nil
     ) {
         self.url = url
         self.size = size
@@ -66,6 +143,7 @@ public struct ScannedFile: Identifiable, Hashable, Sendable {
         self.modificationDate = modificationDate
         self.category = category
         self.fileSystemIdentifier = fileSystemIdentifier
+        self.storageDevice = storageDevice ?? .unknown(for: url, fileSystemIdentifier: fileSystemIdentifier)
     }
 }
 

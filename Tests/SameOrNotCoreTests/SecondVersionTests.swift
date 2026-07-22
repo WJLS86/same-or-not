@@ -63,6 +63,13 @@ struct SecondVersionTests {
         #expect(result.similarGroups.count == 1)
         #expect(result.similarGroups[0].kind == .image)
         #expect(result.similarGroups[0].files.count == 2)
+        if case .image(let evidence) = result.similarGroups[0].evidence {
+            #expect(evidence.count == 1)
+            #expect(evidence[0].score > 0)
+            #expect(evidence[0].hashEvidenceCount >= 2)
+        } else {
+            Issue.record("相似图片结果应包含可解释证据")
+        }
     }
 
     @Test("结构明显不同的图片不会判为相似")
@@ -96,6 +103,124 @@ struct SecondVersionTests {
 
         #expect(result.groups.isEmpty)
         #expect(result.similarGroups.isEmpty)
+    }
+
+    @Test("真实图片样本可评测三级灵敏度且不会误报无关图片")
+    func imageBenchmarkEvaluatesEverySensitivity() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let originalName = "原图.png"
+        let reencodedName = "压缩版.jpg"
+        let differentName = "无关图.jpg"
+        try writePatternImage(
+            to: folder.appendingPathComponent(originalName),
+            size: 96,
+            type: UTType.png.identifier as CFString,
+            quality: 1
+        )
+        try writePatternImage(
+            to: folder.appendingPathComponent(reencodedName),
+            size: 320,
+            type: UTType.jpeg.identifier as CFString,
+            quality: 0.55
+        )
+        try writeCheckerboardImage(
+            to: folder.appendingPathComponent(differentName),
+            size: 160,
+            type: UTType.jpeg.identifier as CFString,
+            quality: 0.9
+        )
+
+        let groundTruth = SimilarityBenchmarkGroundTruth(
+            expectedSimilar: [SimilarityBenchmarkPair(originalName, reencodedName)],
+            expectedDifferent: [
+                SimilarityBenchmarkPair(originalName, differentName),
+                SimilarityBenchmarkPair(reencodedName, differentName)
+            ]
+        )
+        var reports: [(SimilaritySensitivity, SimilarityBenchmarkReport)] = []
+
+        for sensitivity in SimilaritySensitivity.allCases {
+            let result = try await DuplicateScanner().scan(
+                roots: [folder],
+                control: ScanControl(),
+                options: ScanOptions(
+                    enableSimilarImages: true,
+                    enableSimilarVideos: false,
+                    enableArchiveAnalysis: false,
+                    sensitivity: sensitivity
+                )
+            )
+            let predicted = SimilarityBenchmarkEvaluator.predictedPairs(
+                from: result.similarGroups,
+                identity: { $0.url.lastPathComponent }
+            )
+            reports.append((
+                sensitivity,
+                SimilarityBenchmarkEvaluator.evaluate(
+                    predictedPairs: predicted,
+                    groundTruth: groundTruth
+                )
+            ))
+        }
+
+        let strict = reports.first { $0.0 == .strict }!.1
+        let standard = reports.first { $0.0 == .standard }!.1
+        let loose = reports.first { $0.0 == .loose }!.1
+        #expect(reports.allSatisfy { $0.1.falsePositive == 0 })
+        #expect(standard.recall == 1)
+        #expect(loose.recall >= standard.recall)
+        #expect(standard.recall >= strict.recall)
+    }
+
+    @Test("相似媒体忽略标识不受文件改名影响")
+    func similarityMatchIdentifierSurvivesRename() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let original = folder.appendingPathComponent("原图.png")
+        let reencoded = folder.appendingPathComponent("压缩版.jpg")
+        try writePatternImage(
+            to: original,
+            size: 96,
+            type: UTType.png.identifier as CFString,
+            quality: 1
+        )
+        try writePatternImage(
+            to: reencoded,
+            size: 320,
+            type: UTType.jpeg.identifier as CFString,
+            quality: 0.55
+        )
+        let options = ScanOptions(
+            enableSimilarImages: true,
+            enableSimilarVideos: false,
+            enableArchiveAnalysis: false,
+            sensitivity: .standard
+        )
+        let firstResult = try await DuplicateScanner().scan(
+            roots: [folder],
+            control: ScanControl(),
+            options: options
+        )
+        let firstIdentifier = try #require(firstResult.similarGroups.first?.matchIdentifier)
+
+        try FileManager.default.moveItem(
+            at: original,
+            to: folder.appendingPathComponent("已改名原图.png")
+        )
+        try FileManager.default.moveItem(
+            at: reencoded,
+            to: folder.appendingPathComponent("已改名压缩版.jpg")
+        )
+        let secondResult = try await DuplicateScanner().scan(
+            roots: [folder],
+            control: ScanControl(),
+            options: options
+        )
+
+        #expect(secondResult.similarGroups.first?.matchIdentifier == firstIdentifier)
     }
 
     @Test("旧版媒体签名缓存会被识别为需要刷新")
@@ -350,6 +475,14 @@ struct SecondVersionTests {
         #expect(result.similarGroups.count == 1)
         #expect(result.similarGroups[0].kind == .video)
         #expect(result.similarGroups[0].files.count == 2)
+        if case .video(let evidence) = result.similarGroups[0].evidence {
+            #expect(evidence.count == 1)
+            #expect(evidence[0].comparedFrameCount >= 3)
+            #expect(evidence[0].matchedFrameCount >= 1)
+            #expect(!evidence[0].matchedSampleIndices.isEmpty)
+        } else {
+            Issue.record("相似视频结果应包含关键帧证据")
+        }
     }
 
     @Test("未修改文件在第二次扫描中复用缓存")
@@ -372,6 +505,41 @@ struct SecondVersionTests {
             options: options,
             cache: cache
         )
+        let second = try await DuplicateScanner().scan(
+            roots: [folder],
+            control: ScanControl(),
+            options: options,
+            cache: cache
+        )
+
+        #expect(second.groups.count == 1)
+        #expect(second.cacheHits >= 4)
+    }
+
+    @Test("同一磁盘内改名后仍按 inode 复用缓存")
+    func renamedFileUsesInodeCache() async throws {
+        let parent = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let folder = parent.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let firstURL = folder.appendingPathComponent("一.txt")
+        let renamedURL = folder.appendingPathComponent("一-已改名.txt")
+        try Data("缓存内容".utf8).write(to: firstURL)
+        try Data("缓存内容".utf8).write(to: folder.appendingPathComponent("二.txt"))
+        let cache = ScanCache(fileURL: parent.appendingPathComponent("cache.json"))
+        let options = ScanOptions(
+            enableSimilarImages: false,
+            enableSimilarVideos: false,
+            enableArchiveAnalysis: false
+        )
+
+        _ = try await DuplicateScanner().scan(
+            roots: [folder],
+            control: ScanControl(),
+            options: options,
+            cache: cache
+        )
+        try FileManager.default.moveItem(at: firstURL, to: renamedURL)
         let second = try await DuplicateScanner().scan(
             roots: [folder],
             control: ScanControl(),

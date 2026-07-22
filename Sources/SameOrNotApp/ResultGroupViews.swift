@@ -48,6 +48,7 @@ struct DuplicateGroupView: View {
                 .accessibilityLabel("\(group.files.count) 个完全相同的文件")
                 .accessibilityValue(isExpanded ? "已展开" : "已折叠")
                 .accessibilityHint(isExpanded ? "折叠此分组" : "展开此分组")
+
             }
 
             AnimatedExpansionContent(isExpanded: isExpanded, animation: expansionAnimation) {
@@ -183,6 +184,7 @@ struct SimilarGroupView: View {
     let group: SimilarFileGroup
     @State private var isExpanded = false
     @State private var visibleLimit = ResultExpansionMetrics.initialVisibleLimit
+    @State private var showsEvidenceComparison = false
 
     private var visibleFiles: ArraySlice<ScannedFile> {
         group.files.prefix(visibleLimit)
@@ -223,6 +225,14 @@ struct SimilarGroupView: View {
                 .accessibilityLabel("\(group.files.count) 个\(group.kind.rawValue)")
                 .accessibilityValue(isExpanded ? "已展开" : "已折叠")
                 .accessibilityHint(isExpanded ? "折叠此分组" : "展开此分组")
+
+                Button {
+                    model.markAsNotDuplicate(group)
+                } label: {
+                    Label("不是重复项", systemImage: "eye.slash")
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 118))
+                .help("记住这次判断，以后不再显示相同的内容特征组合")
             }
 
             AnimatedExpansionContent(isExpanded: isExpanded, animation: expansionAnimation) {
@@ -240,17 +250,32 @@ struct SimilarGroupView: View {
                     )
                     .padding(.bottom, 8)
 
+                    Button {
+                        showsEvidenceComparison = true
+                    } label: {
+                        Label(
+                            group.kind == .image ? "查看图片对照证据" : "查看视频关键帧证据",
+                            systemImage: group.kind == .image ? "rectangle.split.2x1" : "film.stack"
+                        )
+                    }
+                    .buttonStyle(LargeActionButtonStyle(tone: .accent, minWidth: 190))
+                    .disabled(group.evidence == nil || group.files.count < 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 8)
+
                     ForEach(visibleFiles) { file in
+                        let isProtected = !model.canSelectForTrash(file.url)
                         HStack(spacing: 12) {
                             Button {
                                 model.toggleSelection(for: file, in: group)
                             } label: {
-                                Image(systemName: model.selectedForTrash.contains(file.id) ? "checkmark.square.fill" : "square")
+                                Image(systemName: isProtected ? "shield.fill" : (model.selectedForTrash.contains(file.id) ? "checkmark.square.fill" : "square"))
                                     .font(.title3)
-                                    .foregroundStyle(model.selectedForTrash.contains(file.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(isProtected ? Color.orange : (model.selectedForTrash.contains(file.id) ? Color.accentColor : .secondary))
                             }
                             .buttonStyle(.plain)
-                            .help(model.selectedForTrash.contains(file.id) ? "取消移入废纸篓" : "选择移入废纸篓")
+                            .disabled(isProtected)
+                            .help(isProtected ? "受保护位置中的项目不能移入废纸篓" : (model.selectedForTrash.contains(file.id) ? "取消移入废纸篓" : "选择移入废纸篓"))
 
                             FileThumbnail(url: file.url)
                             VStack(alignment: .leading, spacing: 4) {
@@ -263,6 +288,10 @@ struct SimilarGroupView: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Color.red.opacity(0.1), in: appRoundedRectangle())
+                                    } else if isProtected {
+                                        Text("受保护")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.orange)
                                     }
                                     IssueBadge(issues: model.issues(for: file))
                                 }
@@ -298,6 +327,9 @@ struct SimilarGroupView: View {
         }
         .padding(14)
         .appSurface(.raised)
+        .sheet(isPresented: $showsEvidenceComparison) {
+            SimilarityEvidenceComparisonView(group: group)
+        }
     }
 
     private var expansionAnimation: Animation {
@@ -354,6 +386,14 @@ struct SimilarFolderGroupView: View {
                 .accessibilityLabel("\(group.members.count) 个第一级相似文件夹")
                 .accessibilityValue(isExpanded ? "已展开" : "已折叠")
                 .accessibilityHint(isExpanded ? "折叠此分组" : "展开此分组")
+
+                Button {
+                    model.markAsNotDuplicate(group)
+                } label: {
+                    Label("不是重复项", systemImage: "eye.slash")
+                }
+                .buttonStyle(LargeActionButtonStyle(tone: .neutral, minWidth: 118))
+                .help("记住这次判断，以后不再显示相同的文件夹组合")
             }
 
             AnimatedExpansionContent(isExpanded: isExpanded, animation: expansionAnimation) {
@@ -372,16 +412,18 @@ struct SimilarFolderGroupView: View {
                     .padding(.bottom, 8)
 
                     ForEach(visibleMembers) { member in
+                        let isProtected = !model.canSelectForTrash(member.url)
                         HStack(spacing: 12) {
                             Button {
                                 model.toggleSelection(for: member, in: group)
                             } label: {
-                                Image(systemName: model.selectedForTrash.contains(member.id) ? "checkmark.square.fill" : "square")
+                                Image(systemName: isProtected ? "shield.fill" : (model.selectedForTrash.contains(member.id) ? "checkmark.square.fill" : "square"))
                                     .font(.title3)
-                                    .foregroundStyle(model.selectedForTrash.contains(member.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(isProtected ? Color.orange : (model.selectedForTrash.contains(member.id) ? Color.accentColor : .secondary))
                             }
                             .buttonStyle(.plain)
-                            .help(model.selectedForTrash.contains(member.id) ? "取消移入废纸篓" : "选择移入废纸篓")
+                            .disabled(isProtected)
+                            .help(isProtected ? "受保护位置中的项目不能移入废纸篓" : (model.selectedForTrash.contains(member.id) ? "取消移入废纸篓" : "选择移入废纸篓"))
 
                             Image(systemName: "folder.fill")
                                 .font(.title2)
@@ -401,6 +443,10 @@ struct SimilarFolderGroupView: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Color.red.opacity(0.1), in: appRoundedRectangle())
+                                    } else if isProtected {
+                                        Text("受保护")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.orange)
                                     }
                                     IssueBadge(issues: model.issues(for: member))
                                 }

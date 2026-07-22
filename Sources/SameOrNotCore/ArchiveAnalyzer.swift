@@ -15,6 +15,7 @@ enum ArchiveAnalyzer {
         archives: [ScannedFile],
         contentIndex: ArchiveContentIndex,
         options: ScanOptions,
+        diskScheduler: PhysicalDiskScheduler,
         cache: ScanCache?,
         control: ScanControl,
         onProgress: DuplicateScanner.ProgressHandler
@@ -23,39 +24,44 @@ enum ArchiveAnalyzer {
         var analyzedCount = 0
         var cacheHits = 0
 
-        for (index, archive) in archives.enumerated() {
-            try await control.checkpoint()
-            do {
-                let entries: [ArchiveEntrySignature]
-                if shouldUseArchiveCache(options: options),
-                   let cached = await cache?.archiveEntries(for: archive) {
-                    entries = filterCachedEntries(cached, options: options)
-                    cacheHits += 1
-                } else {
-                    entries = try await inspectArchive(
-                        archive,
-                        options: options,
-                        control: control
-                    )
-                    await cache?.storeArchiveEntries(entries, for: archive)
-                }
-
+        try await DeviceAwareTaskRunner.forEachResult(
+            files: archives,
+            scheduler: diskScheduler,
+            workload: .archive,
+            schedulesOperation: false,
+            operation: { archive in
+                try await inspectOutcome(
+                    archive,
+                    options: options,
+                    cache: cache,
+                    control: control,
+                    diskScheduler: diskScheduler
+                )
+            }
+        ) { archive, outcome, completed in
+            if let entries = outcome.entries {
                 analyzedCount += 1
-                try contentIndex.insertArchiveEntries(entries, archive: archive)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
+                do {
+                    try contentIndex.insertArchiveEntries(entries, archive: archive)
+                } catch {
+                    issues.append(ScanIssue(
+                        path: archive.url.path,
+                        message: "压缩包索引：\(error.localizedDescription)"
+                    ))
+                }
+            }
+            if outcome.cacheHit { cacheHits += 1 }
+            if let errorMessage = outcome.errorMessage {
                 issues.append(ScanIssue(
                     path: archive.url.path,
-                    message: "压缩包分析：\(error.localizedDescription)"
+                    message: "压缩包分析：\(errorMessage)"
                 ))
             }
-
             onProgress(ScanProgress(
                 phase: .archiveAnalysis,
                 currentPath: archive.url.path,
                 discoveredFiles: archives.count,
-                processedCandidates: index + 1,
+                processedCandidates: completed,
                 totalCandidates: archives.count
             ))
         }
@@ -65,6 +71,48 @@ enum ArchiveAnalyzer {
             analyzedArchiveCount: analyzedCount,
             cacheHits: cacheHits
         )
+    }
+
+    private struct ArchiveInspectionOutcome: Sendable {
+        let entries: [ArchiveEntrySignature]?
+        let cacheHit: Bool
+        let errorMessage: String?
+    }
+
+    private static func inspectOutcome(
+        _ archive: ScannedFile,
+        options: ScanOptions,
+        cache: ScanCache?,
+        control: ScanControl,
+        diskScheduler: PhysicalDiskScheduler
+    ) async throws -> ArchiveInspectionOutcome {
+        try await control.checkpoint()
+        do {
+            if shouldUseArchiveCache(options: options),
+               let cached = await cache?.archiveEntries(for: archive) {
+                return ArchiveInspectionOutcome(
+                    entries: filterCachedEntries(cached, options: options),
+                    cacheHit: true,
+                    errorMessage: nil
+                )
+            }
+            let entries = try await diskScheduler.perform(
+                on: archive.storageDevice,
+                workload: .archive
+            ) {
+                try await inspectArchive(
+                    archive,
+                    options: options,
+                    control: control
+                )
+            }
+            await cache?.storeArchiveEntries(entries, for: archive)
+            return ArchiveInspectionOutcome(entries: entries, cacheHit: false, errorMessage: nil)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return ArchiveInspectionOutcome(entries: nil, cacheHit: false, errorMessage: error.localizedDescription)
+        }
     }
 
     /// 每个压缩包只打开一次，按存档顺序读取所有条目。对固实 RAR/7Z 尤其重要：

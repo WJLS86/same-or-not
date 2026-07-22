@@ -14,6 +14,10 @@ public struct DuplicateScanner: Sendable {
     ) async throws -> ScanResult {
         await control.reset()
         await control.configure(performanceMode: options.performanceMode)
+        let diskScheduler = PhysicalDiskScheduler(
+            performanceMode: options.performanceMode,
+            storageMediumOverrides: options.storageMediumOverrides
+        )
 
         var issues: [ScanIssue] = []
         var cacheHits = 0
@@ -34,29 +38,33 @@ public struct DuplicateScanner: Sendable {
             .sorted { $0.url.path < $1.url.path }
 
         var sampleGroups: [String: [ScannedFile]] = [:]
-        for (index, file) in sizeCandidates.enumerated() {
-            try await control.checkpoint()
-            do {
-                let digest: String
-                if let cached = await cache?.sampleDigest(for: file) {
-                    digest = cached
-                    cacheHits += 1
-                } else {
-                    digest = try await FileHasher.sampleDigest(of: file, control: control)
-                    await cache?.storeSampleDigest(digest, for: file)
-                }
-                sampleGroups["\(file.size):\(digest)", default: []].append(file)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                issues.append(ScanIssue(path: file.url.path, message: error.localizedDescription))
+        try await DeviceAwareTaskRunner.forEachResult(
+            files: sizeCandidates,
+            scheduler: diskScheduler,
+            workload: .hashing,
+            schedulesOperation: false,
+            operation: { file in
+                try await Self.digestOutcome(
+                    for: file,
+                    kind: .sample,
+                    cache: cache,
+                    control: control,
+                    diskScheduler: diskScheduler
+                )
             }
-
+        ) { file, outcome, completed in
+            if let digest = outcome.digest {
+                sampleGroups["\(file.size):\(digest)", default: []].append(file)
+            }
+            if outcome.cacheHit { cacheHits += 1 }
+            if let errorMessage = outcome.errorMessage {
+                issues.append(ScanIssue(path: file.url.path, message: errorMessage))
+            }
             onProgress(ScanProgress(
                 phase: .sampling,
                 currentPath: file.url.path,
                 discoveredFiles: files.count,
-                processedCandidates: index + 1,
+                processedCandidates: completed,
                 totalCandidates: sizeCandidates.count
             ))
         }
@@ -68,30 +76,34 @@ public struct DuplicateScanner: Sendable {
         var fullDigestsByPath: [String: String] = [:]
         var fullHashGroups: [String: [ScannedFile]] = [:]
 
-        for (index, file) in fullHashCandidates.enumerated() {
-            try await control.checkpoint()
-            do {
-                let digest: String
-                if let cached = await cache?.fullDigest(for: file) {
-                    digest = cached
-                    cacheHits += 1
-                } else {
-                    digest = try await FileHasher.fullDigest(of: file, control: control)
-                    await cache?.storeFullDigest(digest, for: file)
-                }
+        try await DeviceAwareTaskRunner.forEachResult(
+            files: fullHashCandidates,
+            scheduler: diskScheduler,
+            workload: .hashing,
+            schedulesOperation: false,
+            operation: { file in
+                try await Self.digestOutcome(
+                    for: file,
+                    kind: .full,
+                    cache: cache,
+                    control: control,
+                    diskScheduler: diskScheduler
+                )
+            }
+        ) { file, outcome, completed in
+            if let digest = outcome.digest {
                 fullDigestsByPath[file.id] = digest
                 fullHashGroups["\(file.size):\(digest)", default: []].append(file)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                issues.append(ScanIssue(path: file.url.path, message: error.localizedDescription))
             }
-
+            if outcome.cacheHit { cacheHits += 1 }
+            if let errorMessage = outcome.errorMessage {
+                issues.append(ScanIssue(path: file.url.path, message: errorMessage))
+            }
             onProgress(ScanProgress(
                 phase: .hashing,
                 currentPath: file.url.path,
                 discoveredFiles: files.count,
-                processedCandidates: index + 1,
+                processedCandidates: completed,
                 totalCandidates: fullHashCandidates.count
             ))
         }
@@ -112,7 +124,7 @@ public struct DuplicateScanner: Sendable {
             let outcome = try await ImageSimilarityAnalyzer.analyze(
                 files: files.filter { $0.category == .image && $0.size > 0 },
                 sensitivity: options.sensitivity,
-                performanceMode: options.performanceMode,
+                diskScheduler: diskScheduler,
                 exactGroupByPath: exactGroupByPath,
                 cache: cache,
                 control: control,
@@ -127,7 +139,7 @@ public struct DuplicateScanner: Sendable {
             let outcome = try await VideoSimilarityAnalyzer.analyze(
                 files: files.filter { $0.category == .video && $0.size > 0 },
                 sensitivity: options.sensitivity,
-                performanceMode: options.performanceMode,
+                diskScheduler: diskScheduler,
                 exactGroupByPath: exactGroupByPath,
                 cache: cache,
                 control: control,
@@ -147,6 +159,7 @@ public struct DuplicateScanner: Sendable {
                 archives: archiveFiles,
                 contentIndex: contentIndex,
                 options: options,
+                diskScheduler: diskScheduler,
                 cache: cache,
                 control: control,
                 onProgress: onProgress
@@ -158,31 +171,44 @@ public struct DuplicateScanner: Sendable {
             // 只有大小与某个压缩包条目相同的外部文件才可能匹配，避免无谓地完整哈希所有文件。
             let archiveEntrySizes = try contentIndex.archiveEntrySizes()
             let externalCandidates = files.filter { archiveEntrySizes.contains($0.size) }
-            for (index, file) in externalCandidates.enumerated() {
-                try await control.checkpoint()
-                do {
-                    let digest: String
-                    if let existing = fullDigestsByPath[file.id] {
-                        digest = existing
-                    } else if let cached = await cache?.fullDigest(for: file) {
-                        digest = cached
-                        cacheHits += 1
-                    } else {
-                        digest = try await FileHasher.fullDigest(of: file, control: control)
-                        await cache?.storeFullDigest(digest, for: file)
+            let knownFullDigests = fullDigestsByPath
+            try await DeviceAwareTaskRunner.forEachResult(
+                files: externalCandidates,
+                scheduler: diskScheduler,
+                workload: .hashing,
+                schedulesOperation: false,
+                operation: { file in
+                    if let existing = knownFullDigests[file.id] {
+                        return DigestOutcome(digest: existing, cacheHit: false, errorMessage: nil)
                     }
-                    try contentIndex.insertRegularFile(file, digest: digest)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    issues.append(ScanIssue(path: file.url.path, message: "外部文件索引：\(error.localizedDescription)"))
+                    return try await Self.digestOutcome(
+                        for: file,
+                        kind: .full,
+                        cache: cache,
+                        control: control,
+                        diskScheduler: diskScheduler
+                    )
                 }
-
+            ) { file, outcome, completed in
+                if let digest = outcome.digest {
+                    do {
+                        try contentIndex.insertRegularFile(file, digest: digest)
+                    } catch {
+                        issues.append(ScanIssue(
+                            path: file.url.path,
+                            message: "外部文件索引：\(error.localizedDescription)"
+                        ))
+                    }
+                }
+                if outcome.cacheHit { cacheHits += 1 }
+                if let errorMessage = outcome.errorMessage {
+                    issues.append(ScanIssue(path: file.url.path, message: "外部文件索引：\(errorMessage)"))
+                }
                 onProgress(ScanProgress(
                     phase: .archiveContentMatching,
                     currentPath: file.url.path,
                     discoveredFiles: files.count,
-                    processedCandidates: index + 1,
+                    processedCandidates: completed,
                     totalCandidates: externalCandidates.count
                 ))
             }
@@ -213,6 +239,59 @@ public struct DuplicateScanner: Sendable {
             cacheHits: cacheHits,
             issues: issues
         )
+    }
+
+    private enum DigestKind: Sendable {
+        case sample
+        case full
+    }
+
+    private struct DigestOutcome: Sendable {
+        let digest: String?
+        let cacheHit: Bool
+        let errorMessage: String?
+    }
+
+    private static func digestOutcome(
+        for file: ScannedFile,
+        kind: DigestKind,
+        cache: ScanCache?,
+        control: ScanControl,
+        diskScheduler: PhysicalDiskScheduler
+    ) async throws -> DigestOutcome {
+        try await control.checkpoint()
+        do {
+            switch kind {
+            case .sample:
+                if let cached = await cache?.sampleDigest(for: file) {
+                    return DigestOutcome(digest: cached, cacheHit: true, errorMessage: nil)
+                }
+                let digest = try await diskScheduler.perform(
+                    on: file.storageDevice,
+                    workload: .hashing
+                ) {
+                    try await FileHasher.sampleDigest(of: file, control: control)
+                }
+                await cache?.storeSampleDigest(digest, for: file)
+                return DigestOutcome(digest: digest, cacheHit: false, errorMessage: nil)
+            case .full:
+                if let cached = await cache?.fullDigest(for: file) {
+                    return DigestOutcome(digest: cached, cacheHit: true, errorMessage: nil)
+                }
+                let digest = try await diskScheduler.perform(
+                    on: file.storageDevice,
+                    workload: .hashing
+                ) {
+                    try await FileHasher.fullDigest(of: file, control: control)
+                }
+                await cache?.storeFullDigest(digest, for: file)
+                return DigestOutcome(digest: digest, cacheHit: false, errorMessage: nil)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return DigestOutcome(digest: nil, cacheHit: false, errorMessage: error.localizedDescription)
+        }
     }
 
     private func verifyExactGroups(
@@ -349,7 +428,10 @@ public struct DuplicateScanner: Sendable {
                         } else if values.isSymbolicLink != true {
                             let standardizedURL = url.standardizedFileURL
                             if isFirstLevelDirectory(standardizedURL.path, underAnyRoot: scanRootPaths) {
-                                directoryRecords.append(DirectoryRecord(url: standardizedURL))
+                                directoryRecords.append(DirectoryRecord(
+                                    url: standardizedURL,
+                                    fileSystemIdentifier: FileInventorySupport.fileSystemIdentifier(at: standardizedURL)
+                                ))
                             }
                         }
                         continue
@@ -428,13 +510,18 @@ public struct DuplicateScanner: Sendable {
                 return SimilarFolderMember(
                     url: record.url,
                     fileCount: stats.fileCount,
-                    totalSize: stats.totalSize
+                    totalSize: stats.totalSize,
+                    fileSystemIdentifier: record.fileSystemIdentifier
                 )
             }
 
             selectedFolderPaths.append(contentsOf: members.map(\.url.path))
             groups.append(SimilarFolderGroup(
                 id: StableIdentifier.make(prefix: "folder-name-\(key)", components: members.map(\.id)),
+                matchIdentifier: SimilarityMatchIdentifier.folder(
+                    normalizedName: key,
+                    members: members
+                ),
                 normalizedName: key,
                 members: members,
                 similarityScore: FolderNameSimilarity.score(for: members.map(\.name), key: key)
@@ -505,6 +592,7 @@ private struct FileEnumerationResult {
 
 private struct DirectoryRecord {
     let url: URL
+    let fileSystemIdentifier: String
 }
 
 private struct DirectoryStats {

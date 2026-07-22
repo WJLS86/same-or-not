@@ -95,7 +95,7 @@ extension ContentView {
                                 RootLocationRow(root: root)
                             }
                         } header: {
-                            Text("勾选表示参与当前功能")
+                            Text("清理保护可直接切换；介质类型可展开修改")
                         }
                     }
                     .listStyle(.sidebar)

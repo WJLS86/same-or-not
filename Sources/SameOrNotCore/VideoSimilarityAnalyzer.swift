@@ -5,7 +5,7 @@ enum VideoSimilarityAnalyzer {
     static func analyze(
         files: [ScannedFile],
         sensitivity: SimilaritySensitivity,
-        performanceMode: PerformanceMode,
+        diskScheduler: PhysicalDiskScheduler,
         exactGroupByPath: [String: String],
         cache: ScanCache?,
         control: ScanControl,
@@ -14,55 +14,38 @@ enum VideoSimilarityAnalyzer {
         var signatures: [String: VideoSignature] = [:]
         var issues: [ScanIssue] = []
         var cacheHits = 0
-        let concurrency = max(1, min(performanceMode.mediaAnalysisConcurrency, files.count))
         var completedCount = 0
 
-        try await withThrowingTaskGroup(of: VideoExtractionResult.self) { group in
-            let initialCount = min(concurrency, files.count)
-            for index in 0..<initialCount {
-                let file = files[index]
-                group.addTask {
-                    try await extractSignature(
-                        file: file,
-                        sensitivity: sensitivity,
-                        cache: cache,
-                        control: control
-                    )
-                }
+        try await DeviceAwareTaskRunner.forEachResult(
+            files: files,
+            scheduler: diskScheduler,
+            workload: .media,
+            schedulesOperation: false,
+            operation: { file in
+                try await extractSignature(
+                    file: file,
+                    sensitivity: sensitivity,
+                    cache: cache,
+                    control: control,
+                    diskScheduler: diskScheduler
+                )
             }
-
-            var nextIndex = initialCount
-            while let extraction = try await group.next() {
-                if let signature = extraction.signature {
-                    signatures[extraction.file.id] = signature
-                }
-                if let issueMessage = extraction.issueMessage {
-                    issues.append(ScanIssue(path: extraction.file.url.path, message: issueMessage))
-                }
-                if extraction.cacheHit { cacheHits += 1 }
-
-                completedCount += 1
-                onProgress(ScanProgress(
-                    phase: .videoSimilarity,
-                    currentPath: extraction.file.url.path,
-                    discoveredFiles: files.count,
-                    processedCandidates: completedCount,
-                    totalCandidates: files.count
-                ))
-
-                if nextIndex < files.count {
-                    let file = files[nextIndex]
-                    group.addTask {
-                        try await extractSignature(
-                            file: file,
-                            sensitivity: sensitivity,
-                            cache: cache,
-                            control: control
-                        )
-                    }
-                    nextIndex += 1
-                }
+        ) { _, extraction, completed in
+            if let signature = extraction.signature {
+                signatures[extraction.file.id] = signature
             }
+            if let issueMessage = extraction.issueMessage {
+                issues.append(ScanIssue(path: extraction.file.url.path, message: issueMessage))
+            }
+            if extraction.cacheHit { cacheHits += 1 }
+            completedCount = completed
+            onProgress(ScanProgress(
+                phase: .videoSimilarity,
+                currentPath: extraction.file.url.path,
+                discoveredFiles: files.count,
+                processedCandidates: completedCount,
+                totalCandidates: files.count
+            ))
         }
 
         let usableFiles = files
@@ -141,9 +124,18 @@ enum VideoSimilarityAnalyzer {
                 }
                 groups.append(SimilarFileGroup(
                     id: StableIdentifier.make(prefix: "video", components: groupFiles.map(\.id)),
+                    matchIdentifier: SimilarityMatchIdentifier.video(
+                        files: groupFiles,
+                        signatures: signatures
+                    ),
                     kind: .video,
                     files: groupFiles,
-                    similarityScore: score(indices: cluster, pairScores: pairScores)
+                    similarityScore: score(indices: cluster, pairScores: pairScores),
+                    evidence: .video(videoEvidence(
+                        files: groupFiles,
+                        signatures: signatures,
+                        sensitivity: sensitivity
+                    ))
                 ))
             }
         }
@@ -163,14 +155,20 @@ enum VideoSimilarityAnalyzer {
         file: ScannedFile,
         sensitivity: SimilaritySensitivity,
         cache: ScanCache?,
-        control: ScanControl
+        control: ScanControl,
+        diskScheduler: PhysicalDiskScheduler
     ) async throws -> VideoExtractionResult {
         try await control.checkpoint()
         do {
             if let cached = await cache?.videoSignature(for: file), cached.isCurrent {
                 return VideoExtractionResult(file: file, signature: cached, issueMessage: nil, cacheHit: true)
             }
-            let signature = try await makeSignature(file.url, sensitivity: sensitivity)
+            let signature = try await diskScheduler.perform(
+                on: file.storageDevice,
+                workload: .media
+            ) {
+                try await makeSignature(file.url, sensitivity: sensitivity)
+            }
             try Task.checkCancellation()
             await cache?.storeVideoSignature(signature, for: file)
             return VideoExtractionResult(file: file, signature: signature, issueMessage: nil, cacheHit: false)
@@ -235,6 +233,10 @@ enum VideoSimilarityAnalyzer {
     private struct VideoComparison {
         let isSimilar: Bool
         let score: Int
+        let matchedFrameCount: Int
+        let comparedFrameCount: Int
+        let comparedSampleIndices: [Int]
+        let matchedSampleIndices: [Int]
     }
 
     private static func compareVideos(
@@ -243,49 +245,87 @@ enum VideoSimilarityAnalyzer {
         sensitivity: SimilaritySensitivity
     ) -> VideoComparison {
         let durationDifference = abs(left.duration - right.duration) / max(left.duration, right.duration)
-        guard durationDifference <= sensitivity.videoDurationTolerance else { return VideoComparison(isSimilar: false, score: 0) }
-        guard PerceptualHasher.aspectDifference(left.aspectRatio, right.aspectRatio) <= sensitivity.imageAspectTolerance else {
-            return VideoComparison(isSimilar: false, score: 0)
+        guard durationDifference <= sensitivity.videoDurationTolerance else {
+            return VideoComparison(isSimilar: false, score: 0, matchedFrameCount: 0, comparedFrameCount: 0, comparedSampleIndices: [], matchedSampleIndices: [])
         }
-        let comparisons = alignedFrameComparisons(left.frames, right.frames, sensitivity: sensitivity)
-        guard !comparisons.isEmpty else { return VideoComparison(isSimilar: false, score: 0) }
+        guard PerceptualHasher.aspectDifference(left.aspectRatio, right.aspectRatio) <= sensitivity.imageAspectTolerance else {
+            return VideoComparison(isSimilar: false, score: 0, matchedFrameCount: 0, comparedFrameCount: 0, comparedSampleIndices: [], matchedSampleIndices: [])
+        }
+        let forward = bestFrameComparisons(from: left.frames, to: right.frames, sensitivity: sensitivity)
+        let reverse = bestFrameComparisons(from: right.frames, to: left.frames, sensitivity: sensitivity)
+        let comparisons = (forward + reverse).map(\.comparison)
+        guard !comparisons.isEmpty else {
+            return VideoComparison(isSimilar: false, score: 0, matchedFrameCount: 0, comparedFrameCount: 0, comparedSampleIndices: [], matchedSampleIndices: [])
+        }
         let similarComparisons = comparisons.filter(\.isSimilar)
         let ratio = Double(similarComparisons.count) / Double(comparisons.count)
         let scoreSource = similarComparisons.isEmpty ? comparisons : similarComparisons
         let averageScore = scoreSource.reduce(0) { $0 + $1.score } / scoreSource.count
         return VideoComparison(
             isSimilar: ratio >= sensitivity.videoFrameSimilarityRatio,
-            score: averageScore
+            score: averageScore,
+            matchedFrameCount: forward.filter { $0.comparison.isSimilar }.count,
+            comparedFrameCount: forward.count,
+            comparedSampleIndices: forward.map(\.sourceSampleIndex).sorted(),
+            matchedSampleIndices: forward
+                .filter { $0.comparison.isSimilar }
+                .map(\.sourceSampleIndex)
+                .sorted()
         )
     }
 
-    private static func alignedFrameComparisons(
-        _ left: [VideoFrameSignature],
-        _ right: [VideoFrameSignature],
-        sensitivity: SimilaritySensitivity
-    ) -> [ImageSimilarityComparison] {
-        guard !left.isEmpty, !right.isEmpty else { return [] }
-        let forward = bestFrameComparisons(from: left, to: right, sensitivity: sensitivity)
-        let reverse = bestFrameComparisons(from: right, to: left, sensitivity: sensitivity)
-        return forward + reverse
+    private struct VideoFrameComparison {
+        let sourceSampleIndex: Int
+        let destinationSampleIndex: Int
+        let comparison: ImageSimilarityComparison
     }
 
     private static func bestFrameComparisons(
         from source: [VideoFrameSignature],
         to destination: [VideoFrameSignature],
         sensitivity: SimilaritySensitivity
-    ) -> [ImageSimilarityComparison] {
+    ) -> [VideoFrameComparison] {
         source.compactMap { sourceFrame in
             destination
                 .filter { abs($0.sampleIndex - sourceFrame.sampleIndex) <= 1 }
                 .map {
-                    MediaSimilarityScoring.compareImages(
-                        sourceFrame.signature,
-                        $0.signature,
-                        sensitivity: sensitivity
+                    VideoFrameComparison(
+                        sourceSampleIndex: sourceFrame.sampleIndex,
+                        destinationSampleIndex: $0.sampleIndex,
+                        comparison: MediaSimilarityScoring.compareImages(
+                            sourceFrame.signature,
+                            $0.signature,
+                            sensitivity: sensitivity
+                        )
                     )
                 }
-                .max { $0.score < $1.score }
+                .max { $0.comparison.score < $1.comparison.score }
+        }
+    }
+
+    private static func videoEvidence(
+        files: [ScannedFile],
+        signatures: [String: VideoSignature],
+        sensitivity: SimilaritySensitivity
+    ) -> [VideoSimilarityPairEvidence] {
+        guard let reference = files.first,
+              let referenceSignature = signatures[reference.id] else { return [] }
+        return files.dropFirst().compactMap { candidate in
+            guard let candidateSignature = signatures[candidate.id] else { return nil }
+            let comparison = compareVideos(referenceSignature, candidateSignature, sensitivity: sensitivity)
+            return VideoSimilarityPairEvidence(
+                referenceFileID: reference.id,
+                candidateFileID: candidate.id,
+                score: comparison.score,
+                matchedFrameCount: comparison.matchedFrameCount,
+                comparedFrameCount: comparison.comparedFrameCount,
+                comparedSampleIndices: comparison.comparedSampleIndices,
+                matchedSampleIndices: comparison.matchedSampleIndices,
+                referenceDuration: referenceSignature.duration,
+                candidateDuration: candidateSignature.duration,
+                referenceAspectRatio: referenceSignature.aspectRatio,
+                candidateAspectRatio: candidateSignature.aspectRatio
+            )
         }
     }
 

@@ -116,8 +116,16 @@ struct SettingsView: View {
 
                 Section("本地数据") {
                     Button("清除扫描缓存", role: .destructive) { model.clearCache() }
+                    LabeledContent("已忽略的相似匹配") {
+                        Text("\(model.ignoredSimilarityMatchIdentifiers.count) 组")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("恢复已忽略的相似匹配", role: .destructive) {
+                        model.clearIgnoredSimilarityMatches()
+                    }
+                    .disabled(model.ignoredSimilarityMatchIdentifiers.isEmpty)
                     Button("导出诊断信息…") { model.exportDiagnostics() }
-                    Text("扫描缓存、扫描历史和清理记录只保存在本机，不包含文件内容。清理记录可在“历史”里查看或清除。")
+                    Text("扫描缓存、忽略记录、扫描历史和清理记录只保存在本机，不包含原始文件内容。恢复忽略记录后，需要重新扫描才能再次看到候选项。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -127,7 +135,7 @@ struct SettingsView: View {
                         Text(appVersionText)
                             .foregroundStyle(.secondary)
                     }
-                    Text("本阶段重点：大规模扫描稳定性、压缩包弱证据过滤、清理安全和本地自测增强。")
+                    Text("当前版本已加入存储介质识别、按物理磁盘调度、温度降速、相似媒体证据对照、保护位置和本地误判记忆。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -206,11 +214,11 @@ struct SettingsView: View {
     private var performanceModeDescription: String {
         switch draft.performanceMode {
         case .energySaver:
-            return "降低扫描和压缩包解码速度，并主动留出 CPU 时间，适合散热较弱或使用电池时。"
+            return "所有磁盘保持单路重任务，并主动留出 CPU 时间，适合散热较弱或使用电池时。"
         case .balanced:
-            return "媒体处理使用 Metal，文件哈希保持受控速度；温度升高时自动降低负载。"
+            return "按介质和整块物理磁盘分配任务：SSD 有限并行，机械硬盘与未知介质单路读取；温度升高时自动降低负载。"
         case .maximum:
-            return "优先完成扫描；当系统温度达到严重或临界状态时仍会自动节流。"
+            return "提高 SSD 与跨磁盘并行度；机械硬盘和单块盘内的压缩包仍保持单路，严重温度时降为全局单路。"
         }
     }
 

@@ -7,7 +7,11 @@ enum FileInventorySupport {
         .isSymbolicLinkKey,
         .fileSizeKey,
         .totalFileAllocatedSizeKey,
-        .contentModificationDateKey
+        .contentModificationDateKey,
+        .volumeIsInternalKey,
+        .volumeIsLocalKey,
+        .volumeIsRemovableKey,
+        .volumeNameKey
     ]
 
     static let excludedDirectoryNames: Set<String> = [
@@ -65,21 +69,42 @@ enum FileInventorySupport {
 
     static func scannedFile(at url: URL, values: URLResourceValues) throws -> ScannedFile {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         let standardizedURL = url.standardizedFileURL
-        let identifier = (device == 0 && inode == 0)
-            ? "path:\(standardizedURL.path)"
-            : "\(device):\(inode)"
         let size = Int64(values.fileSize ?? (attributes[.size] as? NSNumber)?.intValue ?? 0)
 
+        let fileSystemIdentifier = fileSystemIdentifier(
+            at: standardizedURL,
+            attributes: attributes
+        )
         return ScannedFile(
             url: standardizedURL,
             size: size,
             allocatedSize: values.totalFileAllocatedSize.map(Int64.init),
             modificationDate: values.contentModificationDate,
             category: FileCategory.infer(from: standardizedURL),
-            fileSystemIdentifier: identifier
+            fileSystemIdentifier: fileSystemIdentifier,
+            storageDevice: StorageDeviceResolver.profile(
+                at: standardizedURL,
+                values: values,
+                fileSystemIdentifier: fileSystemIdentifier
+            )
         )
     }
+
+    static func fileSystemIdentifier(at url: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return fileSystemIdentifier(at: url.standardizedFileURL, attributes: attributes)
+    }
+
+    private static func fileSystemIdentifier(
+        at url: URL,
+        attributes: [FileAttributeKey: Any]?
+    ) -> String {
+        let device = (attributes?[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+        let inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return (device == 0 && inode == 0)
+            ? "path:\(url.standardizedFileURL.path)"
+            : "\(device):\(inode)"
+    }
+
 }

@@ -32,12 +32,15 @@ public struct CleanupPlan: Hashable, Sendable {
 
 public enum CleanupPlanningError: LocalizedError, Equatable {
     case noTargets
+    case containsProtectedItems(count: Int)
     case wouldRemoveAllCopies(groupCount: Int)
 
     public var errorDescription: String? {
         switch self {
         case .noTargets:
             return "当前勾选没有可移入废纸篓的文件或文件夹。"
+        case .containsProtectedItems(let count):
+            return "当前勾选包含 \(count) 个受保护位置内的项目。保护位置只参与扫描，不能移入废纸篓。"
         case .wouldRemoveAllCopies(let groupCount):
             return "当前勾选会使 \(groupCount) 组结果不再保留任何真实副本。请取消部分勾选后再试。"
         }
@@ -47,12 +50,20 @@ public enum CleanupPlanningError: LocalizedError, Equatable {
 public enum CleanupPlanner {
     public static func makePlan(
         selectedMemberIDs: Set<String>,
-        groups: [CleanupPreservationGroup]
+        groups: [CleanupPreservationGroup],
+        protectedURLs: [URL] = []
     ) throws -> CleanupPlan {
         let targetsByMemberID = targetMap(groups: groups)
         let selectedTargets = selectedMemberIDs
             .flatMap { targetsByMemberID[$0] ?? [] }
         let collapsedTargets = collapseNestedTargets(selectedTargets)
+        let protected = protectedURLs.map(\.standardizedFileURL)
+        let protectedConflictCount = collapsedTargets.filter { target in
+            protected.contains { pathsOverlap(target, $0) }
+        }.count
+        guard protectedConflictCount == 0 else {
+            throw CleanupPlanningError.containsProtectedItems(count: protectedConflictCount)
+        }
         guard !collapsedTargets.isEmpty else { throw CleanupPlanningError.noTargets }
 
         let unsafeGroupCount = groups.reduce(into: 0) { count, group in
@@ -71,10 +82,17 @@ public enum CleanupPlanner {
 
     public static func makeSafeSelection(
         preferredSelectedMemberIDs: Set<String>,
-        groups: [CleanupPreservationGroup]
+        groups: [CleanupPreservationGroup],
+        protectedURLs: [URL] = []
     ) -> Set<String> {
         let targetsByMemberID = targetMap(groups: groups)
-        var selection = preferredSelectedMemberIDs.filter { targetsByMemberID[$0]?.isEmpty == false }
+        let protected = protectedURLs.map(\.standardizedFileURL)
+        var selection = preferredSelectedMemberIDs.filter { id in
+            guard let targets = targetsByMemberID[id], !targets.isEmpty else { return false }
+            return !targets.contains { target in
+                protected.contains { pathsOverlap(target, $0) }
+            }
+        }
         let maximumIterations = max(1, groups.count + selection.count)
 
         for _ in 0..<maximumIterations {
@@ -157,5 +175,9 @@ public enum CleanupPlanner {
         if parentPath == candidatePath { return true }
         let prefix = parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
         return candidatePath.hasPrefix(prefix)
+    }
+
+    private static func pathsOverlap(_ left: URL, _ right: URL) -> Bool {
+        contains(left, right) || contains(right, left)
     }
 }

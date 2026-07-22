@@ -22,6 +22,7 @@ public actor ScanCache {
                 last_access REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_file_cache_access ON file_cache(last_access);
+            CREATE INDEX IF NOT EXISTS idx_file_cache_identity ON file_cache(fsid, size, mtime);
             CREATE TABLE IF NOT EXISTS archive_entries (
                 archive_path TEXT NOT NULL REFERENCES file_cache(path) ON DELETE CASCADE,
                 entry_path TEXT NOT NULL,
@@ -61,8 +62,7 @@ public actor ScanCache {
     }
 
     public func archiveEntries(for file: ScannedFile) -> [ArchiveEntrySignature]? {
-        guard validate(file), let database else { return nil }
-        touch(file)
+        guard prepareRecord(for: file), let database else { return nil }
         return try? database.withStatement(
             "SELECT entry_path, entry_size, content_hash, entry_order FROM archive_entries_v3 WHERE archive_path=? ORDER BY entry_order"
         ) { statement in
@@ -138,19 +138,66 @@ public actor ScanCache {
         try database.execute("DELETE FROM archive_entries_v3; DELETE FROM archive_entries; DELETE FROM file_cache; PRAGMA wal_checkpoint(TRUNCATE);")
     }
 
-    private func validate(_ file: ScannedFile) -> Bool {
+    private func prepareRecord(for file: ScannedFile) -> Bool {
         guard let database else { return false }
-        return (try? database.withStatement(
+        let exactMatch = (try? database.withStatement(
             "SELECT 1 FROM file_cache WHERE path=? AND size=? AND mtime=? AND fsid=?"
         ) { statement in
             bindIdentity(file, to: statement)
             return sqlite3_step(statement) == SQLITE_ROW
         }) ?? false
+        if exactMatch {
+            touch(file)
+            return true
+        }
+
+        guard !file.fileSystemIdentifier.hasPrefix("path:"),
+              let previousPath = identityMatchedPath(for: file),
+              previousPath != file.url.path else {
+            return false
+        }
+
+        do {
+            try database.transaction {
+                try database.withStatement("DELETE FROM file_cache WHERE path=?") { statement in
+                    bindText(file.url.path, to: statement, at: 1)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw SQLiteError.step(database.message) }
+                }
+                try database.withStatement("""
+                    INSERT INTO file_cache(
+                        path,size,mtime,fsid,sample_digest,full_digest,image_signature,video_signature,last_access
+                    )
+                    SELECT ?,size,mtime,fsid,sample_digest,full_digest,image_signature,video_signature,?
+                    FROM file_cache WHERE path=?
+                    """) { statement in
+                    bindText(file.url.path, to: statement, at: 1)
+                    sqlite3_bind_double(statement, 2, Date().timeIntervalSince1970)
+                    bindText(previousPath, to: statement, at: 3)
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw SQLiteError.step(database.message) }
+                }
+                try copyArchiveEntries(
+                    from: previousPath,
+                    to: file.url.path,
+                    table: "archive_entries",
+                    columns: "entry_path,entry_size,content_hash",
+                    database: database
+                )
+                try copyArchiveEntries(
+                    from: previousPath,
+                    to: file.url.path,
+                    table: "archive_entries_v3",
+                    columns: "entry_order,entry_path,entry_size,content_hash",
+                    database: database
+                )
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func textValue(column: String, for file: ScannedFile) -> String? {
-        guard validate(file), let database else { return nil }
-        touch(file)
+        guard prepareRecord(for: file), let database else { return nil }
         return try? database.withStatement("SELECT \(column) FROM file_cache WHERE path=?") { statement in
             bindText(file.url.path, to: statement, at: 1)
             guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
@@ -159,8 +206,7 @@ public actor ScanCache {
     }
 
     private func dataValue(column: String, for file: ScannedFile) -> Data? {
-        guard validate(file), let database else { return nil }
-        touch(file)
+        guard prepareRecord(for: file), let database else { return nil }
         return try? database.withStatement("SELECT \(column) FROM file_cache WHERE path=?") { statement in
             bindText(file.url.path, to: statement, at: 1)
             guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
@@ -215,6 +261,35 @@ public actor ScanCache {
             sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
             bindText(file.url.path, to: statement, at: 2)
             _ = sqlite3_step(statement)
+        }
+    }
+
+    private func identityMatchedPath(for file: ScannedFile) -> String? {
+        guard let database else { return nil }
+        return try? database.withStatement(
+            "SELECT path FROM file_cache WHERE fsid=? AND size=? AND mtime=? ORDER BY last_access DESC LIMIT 1"
+        ) { statement in
+            bindText(file.fileSystemIdentifier, to: statement, at: 1)
+            sqlite3_bind_int64(statement, 2, file.size)
+            sqlite3_bind_double(statement, 3, file.modificationDate?.timeIntervalSince1970 ?? 0)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return columnText(statement, at: 0)
+        }
+    }
+
+    private func copyArchiveEntries(
+        from sourcePath: String,
+        to destinationPath: String,
+        table: String,
+        columns: String,
+        database: SQLiteConnection
+    ) throws {
+        try database.withStatement(
+            "INSERT OR REPLACE INTO \(table)(archive_path,\(columns)) SELECT ?,\(columns) FROM \(table) WHERE archive_path=?"
+        ) { statement in
+            bindText(destinationPath, to: statement, at: 1)
+            bindText(sourcePath, to: statement, at: 2)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw SQLiteError.step(database.message) }
         }
     }
 

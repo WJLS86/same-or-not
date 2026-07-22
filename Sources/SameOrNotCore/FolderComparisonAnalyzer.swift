@@ -15,6 +15,10 @@ public struct FolderComparisonAnalyzer: Sendable {
     ) async throws -> FolderComparisonResult {
         await control.reset()
         await control.configure(performanceMode: options.performanceMode)
+        let diskScheduler = PhysicalDiskScheduler(
+            performanceMode: options.performanceMode,
+            storageMediumOverrides: options.storageMediumOverrides
+        )
 
         var issues: [ScanIssue] = []
         let normalizedRoots = FileInventorySupport.normalizedRoots(roots)
@@ -46,31 +50,38 @@ public struct FolderComparisonAnalyzer: Sendable {
         var fileRecords = enumeration.files
         var cacheHits = 0
 
-        for index in fileRecords.indices {
-            try await control.checkpoint()
-            do {
-                let file = fileRecords[index].file
-                let digest: String
-                if let cached = await cache?.fullDigest(for: file) {
-                    digest = cached
-                    cacheHits += 1
-                } else {
-                    digest = try await FileHasher.fullDigest(of: file, control: control)
-                    await cache?.storeFullDigest(digest, for: file)
-                }
-                fileRecords[index].contentHash = digest
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                fileRecords[index].hashFailed = true
-                issues.append(ScanIssue(path: fileRecords[index].file.url.path, message: error.localizedDescription))
+        let recordIndexByFileID = Dictionary(uniqueKeysWithValues: fileRecords.indices.map {
+            (fileRecords[$0].file.id, $0)
+        })
+        try await DeviceAwareTaskRunner.forEachResult(
+            files: fileRecords.map(\.file),
+            scheduler: diskScheduler,
+            workload: .hashing,
+            schedulesOperation: false,
+            operation: { file in
+                try await Self.folderDigestOutcome(
+                    for: file,
+                    cache: cache,
+                    control: control,
+                    diskScheduler: diskScheduler
+                )
             }
-
+        ) { file, outcome, completed in
+            guard let index = recordIndexByFileID[file.id] else { return }
+            if let digest = outcome.digest {
+                fileRecords[index].contentHash = digest
+            } else {
+                fileRecords[index].hashFailed = true
+            }
+            if outcome.cacheHit { cacheHits += 1 }
+            if let errorMessage = outcome.errorMessage {
+                issues.append(ScanIssue(path: file.url.path, message: errorMessage))
+            }
             onProgress(ScanProgress(
                 phase: .folderComparisonHashing,
-                currentPath: fileRecords[index].file.url.path,
+                currentPath: file.url.path,
                 discoveredFiles: fileRecords.count,
-                processedCandidates: index + 1,
+                processedCandidates: completed,
                 totalCandidates: fileRecords.count
             ))
         }
@@ -104,6 +115,38 @@ public struct FolderComparisonAnalyzer: Sendable {
             cacheHits: cacheHits,
             issues: issues
         )
+    }
+
+    private struct FolderDigestOutcome: Sendable {
+        let digest: String?
+        let cacheHit: Bool
+        let errorMessage: String?
+    }
+
+    private static func folderDigestOutcome(
+        for file: ScannedFile,
+        cache: ScanCache?,
+        control: ScanControl,
+        diskScheduler: PhysicalDiskScheduler
+    ) async throws -> FolderDigestOutcome {
+        try await control.checkpoint()
+        do {
+            if let cached = await cache?.fullDigest(for: file) {
+                return FolderDigestOutcome(digest: cached, cacheHit: true, errorMessage: nil)
+            }
+            let digest = try await diskScheduler.perform(
+                on: file.storageDevice,
+                workload: .hashing
+            ) {
+                try await FileHasher.fullDigest(of: file, control: control)
+            }
+            await cache?.storeFullDigest(digest, for: file)
+            return FolderDigestOutcome(digest: digest, cacheHit: false, errorMessage: nil)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return FolderDigestOutcome(digest: nil, cacheHit: false, errorMessage: error.localizedDescription)
+        }
     }
 
     private func enumerate(

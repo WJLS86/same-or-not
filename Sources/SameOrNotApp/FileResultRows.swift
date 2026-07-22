@@ -9,18 +9,20 @@ struct FolderComparisonMemberRow: View {
     let group: FolderComparisonGroup
 
     private var selected: Bool { model.selectedFolderComparisonPaths.contains(member.id) }
+    private var isProtected: Bool { !model.canSelectForTrash(member.url) }
 
     var body: some View {
         HStack(spacing: 12) {
             Button {
                 model.toggleFolderComparisonSelection(for: member, in: group)
             } label: {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                Image(systemName: isProtected ? "shield.fill" : (selected ? "checkmark.square.fill" : "square"))
                     .font(.title3)
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isProtected ? Color.orange : (selected ? Color.accentColor : .secondary))
             }
             .buttonStyle(.plain)
-            .help(selected ? "取消移入废纸篓" : "选择移入废纸篓")
+            .disabled(isProtected)
+            .help(isProtected ? "受保护位置中的项目不能移入废纸篓" : (selected ? "取消移入废纸篓" : "选择移入废纸篓"))
 
             itemIcon
 
@@ -36,6 +38,10 @@ struct FolderComparisonMemberRow: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.red.opacity(0.1), in: appRoundedRectangle())
+                    } else if isProtected {
+                        Text("受保护")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
                     }
                     IssueBadge(issues: model.issues(for: member))
                     Text(member.kind.rawValue)
@@ -115,18 +121,20 @@ struct FileResultRow: View {
     let group: DuplicateGroup
 
     private var selected: Bool { model.selectedForTrash.contains(file.id) }
+    private var isProtected: Bool { !model.canSelectForTrash(file.url) }
 
     var body: some View {
         HStack(spacing: 12) {
             Button {
                 model.toggleSelection(for: file, in: group)
             } label: {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                Image(systemName: isProtected ? "shield.fill" : (selected ? "checkmark.square.fill" : "square"))
                     .font(.title3)
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isProtected ? Color.orange : (selected ? Color.accentColor : .secondary))
             }
             .buttonStyle(.plain)
-            .help(selected ? "取消移入废纸篓" : "选择移入废纸篓")
+            .disabled(isProtected)
+            .help(isProtected ? "受保护位置中的项目不能移入废纸篓" : (selected ? "取消移入废纸篓" : "选择移入废纸篓"))
 
             FileThumbnail(url: file.url)
 
@@ -142,6 +150,10 @@ struct FileResultRow: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.red.opacity(0.1), in: appRoundedRectangle())
+                    } else if isProtected {
+                        Text("受保护")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
                     } else {
                         Text("保留")
                             .font(.caption2.weight(.semibold))

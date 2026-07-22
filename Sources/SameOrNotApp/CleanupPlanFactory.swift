@@ -4,41 +4,49 @@ import SameOrNotCore
 enum CleanupPlanFactory {
     static func duplicateScanPlan(
         result: ScanResult,
-        selectedIDs: Set<String>
+        selectedIDs: Set<String>,
+        protectedURLs: [URL] = []
     ) throws -> CleanupPlan {
         try CleanupPlanner.makePlan(
             selectedMemberIDs: selectedIDs,
-            groups: duplicateScanGroups(result: result)
+            groups: duplicateScanGroups(result: result),
+            protectedURLs: protectedURLs
         )
     }
 
     static func safeDuplicateScanSelection(
         result: ScanResult,
-        preferredSelectedIDs: Set<String>
+        preferredSelectedIDs: Set<String>,
+        protectedURLs: [URL] = []
     ) -> Set<String> {
         CleanupPlanner.makeSafeSelection(
             preferredSelectedMemberIDs: preferredSelectedIDs,
-            groups: duplicateScanGroups(result: result)
+            groups: duplicateScanGroups(result: result),
+            protectedURLs: protectedURLs
         )
     }
 
     static func folderComparisonPlan(
         result: FolderComparisonResult,
-        selectedIDs: Set<String>
+        selectedIDs: Set<String>,
+        protectedURLs: [URL] = []
     ) throws -> CleanupPlan {
         try CleanupPlanner.makePlan(
             selectedMemberIDs: selectedIDs,
-            groups: folderComparisonGroups(result: result)
+            groups: folderComparisonGroups(result: result),
+            protectedURLs: protectedURLs
         )
     }
 
     static func safeFolderComparisonSelection(
         result: FolderComparisonResult,
-        preferredSelectedIDs: Set<String>
+        preferredSelectedIDs: Set<String>,
+        protectedURLs: [URL] = []
     ) -> Set<String> {
         CleanupPlanner.makeSafeSelection(
             preferredSelectedMemberIDs: preferredSelectedIDs,
-            groups: folderComparisonGroups(result: result)
+            groups: folderComparisonGroups(result: result),
+            protectedURLs: protectedURLs
         )
     }
 

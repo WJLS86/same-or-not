@@ -123,6 +123,79 @@ struct CleanupPlannerTests {
         #expect(plan.targets == [rootB.standardizedFileURL])
     }
 
+    @Test("受保护位置中的项目无法进入清理计划")
+    func protectedLocationCannotBeTrashed() {
+        let protectedRoot = URL(fileURLWithPath: "/tmp/cleanup-plan/protected")
+        let protectedFile = protectedRoot.appendingPathComponent("same.dat")
+        let normalFile = URL(fileURLWithPath: "/tmp/cleanup-plan/normal/same.dat")
+        let group = CleanupPreservationGroup(id: "protected", members: [
+            CleanupMember(id: "protected-file", targetURL: protectedFile),
+            CleanupMember(id: "normal-file", targetURL: normalFile)
+        ])
+
+        do {
+            _ = try CleanupPlanner.makePlan(
+                selectedMemberIDs: ["protected-file"],
+                groups: [group],
+                protectedURLs: [protectedRoot]
+            )
+            Issue.record("受保护项目不应进入清理计划")
+        } catch let error as CleanupPlanningError {
+            #expect(error == .containsProtectedItems(count: 1))
+        } catch {
+            Issue.record("收到了未预期的错误：\(error)")
+        }
+    }
+
+    @Test("自动选择会排除受保护位置并选择普通副本")
+    func automaticSelectionExcludesProtectedTargets() throws {
+        let protectedRoot = URL(fileURLWithPath: "/tmp/cleanup-plan/protected")
+        let protectedFile = protectedRoot.appendingPathComponent("same.dat")
+        let normalFile = URL(fileURLWithPath: "/tmp/cleanup-plan/normal/same.dat")
+        let group = CleanupPreservationGroup(id: "protected", members: [
+            CleanupMember(id: "protected-file", targetURL: protectedFile),
+            CleanupMember(id: "normal-file", targetURL: normalFile)
+        ])
+
+        let selection = CleanupPlanner.makeSafeSelection(
+            preferredSelectedMemberIDs: ["protected-file", "normal-file"],
+            groups: [group],
+            protectedURLs: [protectedRoot]
+        )
+        let plan = try CleanupPlanner.makePlan(
+            selectedMemberIDs: selection,
+            groups: [group],
+            protectedURLs: [protectedRoot]
+        )
+
+        #expect(selection == ["normal-file"])
+        #expect(plan.targets == [normalFile.standardizedFileURL])
+    }
+
+    @Test("选择受保护位置的父目录也会被拦截")
+    func parentOfProtectedLocationCannotBeTrashed() {
+        let parent = URL(fileURLWithPath: "/tmp/cleanup-plan/library")
+        let protectedRoot = parent.appendingPathComponent("important")
+        let backup = URL(fileURLWithPath: "/tmp/cleanup-plan/backup")
+        let group = CleanupPreservationGroup(id: "folder", members: [
+            CleanupMember(id: "parent", targetURL: parent),
+            CleanupMember(id: "backup", targetURL: backup)
+        ])
+
+        do {
+            _ = try CleanupPlanner.makePlan(
+                selectedMemberIDs: ["parent"],
+                groups: [group],
+                protectedURLs: [protectedRoot]
+            )
+            Issue.record("包含保护位置的父目录不应进入清理计划")
+        } catch let error as CleanupPlanningError {
+            #expect(error == .containsProtectedItems(count: 1))
+        } catch {
+            Issue.record("收到了未预期的错误：\(error)")
+        }
+    }
+
     private func expectUnsafePlan(
         selectedIDs: Set<String>,
         groups: [CleanupPreservationGroup],
